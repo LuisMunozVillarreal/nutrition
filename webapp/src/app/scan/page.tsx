@@ -12,6 +12,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { useSession } from 'next-auth/react'
 import { graphqlRequest, gql } from '@/lib/graphql'
+import { filterProducts, PRODUCTS_QUERY, type FoodProduct as LocalProduct } from '@/lib/productSearch'
 import {
   captureVideoFrame,
   createBarcodeDetector,
@@ -34,12 +35,6 @@ const LOOKUP_QUERY = gql`
   }
 `
 
-const FOOD_SEARCH_QUERY = gql`
-  query SearchFoodProducts {
-    foodProducts { id name brand size sizeUnit }
-  }
-`
-
 const MOST_USED_QUERY = gql`
   query MostUsedFoods {
     mostUsedFoods {
@@ -47,14 +42,6 @@ const MOST_USED_QUERY = gql`
     }
   }
 `
-
-interface LocalProduct {
-  id: string
-  name: string
-  brand: string | null
-  size: number
-  sizeUnit: string
-}
 
 export interface OpenFoodFactsDraft {
   barcode: string
@@ -126,16 +113,14 @@ function FoodResults({ query, onSelect }: {
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
-    graphqlRequest<{ foodProducts: LocalProduct[] }>(FOOD_SEARCH_QUERY)
+    graphqlRequest<{ foodProducts: LocalProduct[] }>(PRODUCTS_QUERY)
       .then(({ foodProducts }) => setProducts(foodProducts))
       .catch(() => setFailed(true))
   }, [])
 
   if (failed) return <p role="alert">Could not load foods. Clear the search to try again.</p>
   if (!products) return <p role="status">Loading foods...</p>
-  const matches = products.filter((product) =>
-    `${product.brand ?? ''} ${product.name}`.toLowerCase().includes(query),
-  )
+  const matches = filterProducts(products, query)
   if (!matches.length) return <p role="status">No matching foods.</p>
 
   return (
@@ -398,14 +383,14 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     <div className="max-w-4xl">
       <h1 className="page-title mb-6">{intakeMode ? 'Log a meal' : 'Scan Barcode'}</h1>
 
-      {intakeMode && (
+      {!productMode && (
         <div className="mb-6 space-y-2">
           <label className="form-label" htmlFor="food-search">Search foods</label>
           <input
             id="food-search"
             ref={foodSearchRef}
             type="search"
-            autoFocus
+            autoFocus={intakeMode}
             className="form-input w-full"
             placeholder="Food name or brand"
             value={foodSearch}
