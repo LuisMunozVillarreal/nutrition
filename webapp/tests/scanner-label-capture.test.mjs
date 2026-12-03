@@ -140,8 +140,8 @@ test.each(['product', 'intake'])('read selected stills into an editable %s draft
   const route = new URL(push.mock.lastCall[0], 'https://example.com')
   assert.equal(route.pathname, '/products/new')
   params = route.searchParams
-  assert.ok(params.get('capturedLabel'))
   const { capturedLabel, ...context } = Object.fromEntries(params)
+  assert.ok(capturedLabel)
   assert.deepEqual(context, mode === 'product' ? { fromBarcodeScan: '1' } : {
     fromBarcodeScan: '1', fromMealLog: '1', barcode: '00123', intakeMeal: 'lunch', intakeNumServings: '3', intakeDayDate: '2026-01-01',
   })
