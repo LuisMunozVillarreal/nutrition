@@ -5,13 +5,20 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, test, vi } from 'vitest'
 import EditPage from '../src/app/products/[id]/page.tsx'
 import Page from '../src/app/products/new/page.tsx'
+import { storeCapturedLabel } from '../src/lib/captured-label-draft'
 
 const { request, push } = vi.hoisted(() => ({ request: vi.fn(), push: vi.fn() }))
+let account = 'alice@example.com'
+vi.mock('next-auth/react', () => ({
+  getSession: async () => ({ user: { email: account } }),
+  useSession: () => ({ data: account ? { user: { email: account } } : null }),
+}))
 let params = new URLSearchParams()
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'tea' }), useRouter: () => ({ push }), useSearchParams: () => params }))
 vi.mock('@/lib/graphql', () => ({ gql: String.raw, graphqlRequest: request }))
 afterEach(() => {
   cleanup()
+  account = 'alice@example.com'
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   request.mockReset()
@@ -386,4 +393,60 @@ test('a retry keeps the reviewed basis unit when the new package unit conflicts'
   await click(view, 'Keep my measurements')
   assert.equal(view.getByTestId('field-nutritionalInfoUnit').value, 'kg')
   assert.equal(view.getByTestId('field-sizeUnit').value, '')
+})
+
+function captured(draft = complete) {
+  const photos = [jpeg, 'data:image/jpeg;base64,BBBB']
+  const fields = Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, v === null ? null : String(v)]))
+  params.set('capturedLabel', storeCapturedLabel({ photos, draft: fields }))
+  return photos
+}
+const strictPage = () => React.createElement(React.StrictMode, null, React.createElement(Page))
+
+test('captured photos survive StrictMode and edits, and only manual Save continues the intake', async () => {
+  params = new URLSearchParams('fromBarcodeScan=1&intakeDayId=day1&intakeMeal=lunch&intakeNumServings=3')
+  const photos = captured({ ...complete, barcode: '036000291452', size: null })
+  const view = await act(async () => render(strictPage()))
+  assert.deepEqual(view.queryAllByRole('img').map(image => image.getAttribute('src')), photos)
+  assert.match(view.getByRole('status').textContent, /Package size/)
+  assert.equal(view.getByTestId('field-name').value, 'Tea')
+  fireEvent.change(view.getByTestId('field-name'), { target: { value: 'My tea' } })
+  view.rerender(strictPage())
+  assert.equal(view.getByTestId('field-name').value, 'My tea')
+  await click(view, 'Save')
+  assert.equal(request.mock.calls.length, 0)
+  fireEvent.change(view.getByTestId('field-size'), { target: { value: '25' } })
+  request.mockResolvedValueOnce({ foodProductByBarcode: { product: null } }).mockResolvedValueOnce({ createFoodProduct: { id: 'p5' } })
+  await click(view, 'Save')
+  assert.match(request.mock.calls[0][0], /CheckLabelBarcode/)
+  assert.equal(request.mock.calls[1][1].name, 'My tea')
+  assert.deepEqual(push.mock.calls, [['/intakes/new?dayId=day1&productId=p5&intakeMeal=lunch&intakeNumServings=3']])
+  view.unmount()
+  const revisit = await act(async () => render(strictPage()))
+  assert.equal(revisit.getByTestId('field-name').value, '')
+  assert.match(revisit.getByRole('status').textContent, /no longer available/i)
+  assert.equal(revisit.getByRole('button', { name: 'Save' }).disabled, false)
+})
+
+test('captured measurements use the same keep/replace prompt as uploaded photos', async () => {
+  params.set('size', '42')
+  captured()
+  const view = await act(async () => render(strictPage()))
+  assert.equal(view.getByRole('button', { name: 'Save' }).disabled, true)
+  await click(view, 'Replace with photo measurements')
+  assert.equal(view.getByTestId('field-size').value, '10')
+  await click(view, 'Read new photos')
+  assert.equal(view.queryByRole('alert'), null)
+  assert.equal(request.mock.calls.length, 0)
+})
+
+test.each(['bob@example.com', null])('an account change to %s clears the captured form and source photos', async next => {
+  captured()
+  const view = await act(async () => render(strictPage()))
+  assert.equal(view.getByTestId('field-name').value, 'Tea')
+  account = next
+  await act(async () => view.rerender(strictPage()))
+  assert.equal(view.getByTestId('field-name').value, '')
+  assert.equal(view.queryAllByRole('img').length, 0)
+  assert.equal(request.mock.calls.length, 0)
 })

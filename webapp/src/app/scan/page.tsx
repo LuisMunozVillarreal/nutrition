@@ -10,6 +10,7 @@ import {
 
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
+import LabelCapture from './LabelCapture'
 import { useSession } from 'next-auth/react'
 import { graphqlRequest, gql } from '@/lib/graphql'
 import {
@@ -112,10 +113,8 @@ const REQUIRED_NUTRIENTS: Array<
   'energyKcal' | 'proteinG' | 'fatG' | 'carbsG'
 > = ['energyKcal', 'proteinG', 'fatG', 'carbsG']
 
-function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, intakeDetails }: { intakeMode: boolean; productMode: boolean; intakeDayId: string | null; intakeDayDate: string | null; intakeDetails: string }) {
+function ScanPageContent({ isStaff, intakeMode, productMode, intakeDayId, intakeDayDate, intakeDetails }: { isStaff: boolean; intakeMode: boolean; productMode: boolean; intakeDayId: string | null; intakeDayDate: string | null; intakeDetails: string }) {
   const router = useRouter()
-  const { data: session } = useSession()
-  const isStaff = session?.user?.isStaff === true
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const lookupGenerationRef = useRef(0)
@@ -124,7 +123,9 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
   const activeStreamRef = useRef<MediaStream | null>(null)
   const [frameCaptured, setFrameCaptured] = useState(false)
   const [cameraState, setCameraState] = useState<CameraState>('starting')
+  const [labelMode, setCapturing] = useState(false)
   const [manual, setManual] = useState(false)
+  const [knownBarcode, setKnownBarcode] = useState<string>()
   const [barcodeInput, setBarcodeInput] = useState('')
   const [searching, setSearching] = useState(false)
   const [lookup, setLookup] = useState<{
@@ -168,6 +169,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     if (leavingRef.current) return
     const generation = ++lookupGenerationRef.current
     setSearching(true)
+    setKnownBarcode(barcode)
     setError(null)
     try {
       const res = await graphqlRequest<BarcodeLookupResult>(LOOKUP_QUERY, {
@@ -204,7 +206,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
   }, [intakeDayId, intakeDayDate, intakeDetails])
 
   useEffect(() => {
-    if (manual) return
+    if (manual || labelMode) return
     let cancelled = false
     let activeStream: MediaStream | null = null
     const scanController = new AbortController()
@@ -241,7 +243,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
         detector,
         scanController.signal,
       )
-      if (cancelled) return
+      if (cancelled || scanController.signal.aborted) return
       if (!value) {
         stopCameraStream(stream)
         activeStream = null
@@ -269,7 +271,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
         activeStreamRef.current = null
       }
     }
-  }, [manual, scanKey, searchBarcode])
+  }, [manual, labelMode, scanKey, searchBarcode])
 
   const handleManualSubmit = (event: FormEvent) => {
     event.preventDefault()
@@ -277,6 +279,16 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     if (!barcode) return
     searchBarcode(barcode)
   }
+
+  const openProductDraft = useCallback((params: URLSearchParams) => {
+    params.set('fromBarcodeScan', '1')
+    if (!productMode) {
+      params.set('fromMealLog', '1')
+      if (intakeDayId) params.set('intakeDayId', intakeDayId)
+      else if (intakeDayDate !== null) params.set('intakeDayDate', intakeDayDate)
+    }
+    navigate(`/products/new?${params.toString()}`)
+  }, [intakeDayId, intakeDayDate, navigate, productMode])
 
   const createFromDraft = useCallback(
     (draft: OpenFoodFactsDraft) => {
@@ -287,38 +299,40 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
           params.set(field, String(value))
         }
       }
-      params.set('fromBarcodeScan', '1')
-      if (!productMode) {
-        params.set('fromMealLog', '1')
-        if (intakeDayId) params.set('intakeDayId', intakeDayId)
-        else if (intakeDayDate !== null) params.set('intakeDayDate', intakeDayDate)
-      }
-      navigate(`/products/new?${params.toString()}`)
+      openProductDraft(params)
     },
-    [intakeDayId, intakeDayDate, intakeDetails, navigate, productMode],
+    [intakeDetails, openProductDraft],
   )
 
-  const createFromBarcode = useCallback((barcode: string, labelPhotos = false) => {
+  const createFromBarcode = useCallback((barcode: string | undefined, labelPhotos = false) => {
     const params = new URLSearchParams(intakeDetails)
-    params.set('barcode', barcode)
+    if (barcode) params.set('barcode', barcode)
     if (labelPhotos) params.set('labelPhotos', '1')
-    params.set('fromBarcodeScan', '1')
-    if (!productMode) {
-      params.set('fromMealLog', '1')
-      if (intakeDayId) params.set('intakeDayId', intakeDayId)
-      else if (intakeDayDate !== null) params.set('intakeDayDate', intakeDayDate)
-    }
-    navigate(`/products/new?${params.toString()}`)
-  }, [intakeDayId, intakeDayDate, intakeDetails, navigate, productMode])
+    openProductDraft(params)
+  }, [intakeDetails, openProductDraft])
 
   const restart = () => {
     lookupGenerationRef.current += 1
     setLookup(null)
     setError(null)
     setManual(false)
+    setKnownBarcode(undefined)
     setFrameCaptured(false)
     setCameraState('starting')
     setScanKey((key) => key + 1)
+  }
+
+  if (labelMode) {
+    return <LabelCapture
+      onChooseFiles={() => createFromBarcode(knownBarcode, true)}
+      onBack={() => { setCapturing(false); restart() }}
+      onDraft={nonce => {
+        const params = new URLSearchParams({ capturedLabel: nonce })
+        new URLSearchParams(intakeDetails).forEach((value, key) => params.set(key, value))
+        if (knownBarcode) params.set('barcode', knownBarcode)
+        openProductDraft(params)
+      }}
+    />
   }
 
   const draft = lookup?.result.openFoodFacts
@@ -375,6 +389,17 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
           <p role="alert" className="mb-4 text-red-600">
             {error}
           </p>
+        )}
+
+        {isStaff && !lookup?.result.product && (
+          <button type="button" className="btn btn-secondary mb-4" onClick={() => {
+            lookupGenerationRef.current += 1
+            scanControllerRef.current?.abort()
+            setSearching(false)
+            setCapturing(true)
+          }}>
+            Capture label
+          </button>
         )}
 
         {lookup && (
@@ -506,7 +531,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
             <input
               id="barcode-input"
               value={barcodeInput}
-              onChange={(event) => setBarcodeInput(event.target.value)}
+              onChange={(event) => { setBarcodeInput(event.target.value); setKnownBarcode(undefined) }}
               placeholder="e.g. 3017620422003"
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
@@ -559,6 +584,8 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
 }
 
 export default function ScanPage() {
+  const { data: session } = useSession()
+  const isStaff = session?.user?.isStaff === true
   const searchParams = useSearchParams()
   const productMode = searchParams.get('mode') === 'product'
   const intakeMode = searchParams.get('mode') === 'intake'
@@ -579,7 +606,8 @@ export default function ScanPage() {
     : null
   return (
     <ScanPageContent
-      key={JSON.stringify([productMode, intakeMode, intakeDayId, intakeDayDate, intakeDetails.toString()])}
+      key={JSON.stringify([session?.user?.email, isStaff, productMode, intakeMode, intakeDayId, intakeDayDate, intakeDetails.toString()])}
+      isStaff={isStaff}
       intakeMode={intakeMode}
       intakeDayId={intakeDayId}
       intakeDayDate={intakeDayDate}

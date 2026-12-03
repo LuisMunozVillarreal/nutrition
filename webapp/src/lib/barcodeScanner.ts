@@ -154,6 +154,19 @@ function waitForNextFrame(
   })
 }
 
+// BarcodeDetector has no abort API. Release our wait and ignore a late native result.
+async function detectFrame(video: HTMLVideoElement, detector: BarcodeDetectorLike, signal?: AbortSignal) {
+  if (!signal) return detector.detect(video)
+  let abort!: () => void
+  const cancelled = new Promise<DetectedBarcode[]>(resolve => { abort = () => resolve([]) })
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    return await Promise.race([detector.detect(video), cancelled])
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 export async function readBarcodeFromVideo(
   video: HTMLVideoElement,
   detector: BarcodeDetectorLike,
@@ -162,7 +175,7 @@ export async function readBarcodeFromVideo(
   while (!signal?.aborted) {
     let codes: DetectedBarcode[]
     try {
-      codes = await detector.detect(video)
+      codes = await detectFrame(video, detector, signal)
     } catch {
       return null
     }

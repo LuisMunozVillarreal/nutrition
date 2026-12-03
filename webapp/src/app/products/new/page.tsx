@@ -2,7 +2,8 @@
 
 import { Suspense, useRef, useState } from 'react'
 import Image from 'next/image'
-import LabelPhotoPicker, { type MeasurementChoice } from './LabelPhotoPicker'
+import { useSession } from 'next-auth/react'
+import LabelPhotoPicker, { type CaptureTransfer, type MeasurementChoice } from './LabelPhotoPicker'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { graphqlRequest, gql } from '@/lib/graphql'
@@ -120,7 +121,7 @@ function initialForm(searchParams: ProductSearchParams): ProductFormState {
   return form
 }
 
-function NewProductForm({ searchParams }: { searchParams: ProductSearchParams }) {
+function NewProductForm({ searchParams, capture }: { searchParams: ProductSearchParams; capture?: CaptureTransfer }) {
   const fromBarcodeScan = searchParams.get('fromBarcodeScan') === '1'
   const fromMealLog = fromBarcodeScan && searchParams.get('fromMealLog') === '1'
   const intakeDayId = fromBarcodeScan
@@ -132,7 +133,9 @@ function NewProductForm({ searchParams }: { searchParams: ProductSearchParams })
   const [form, setForm] = useState(() => initialForm(searchParams))
   const [saving, setSaving] = useState(false)
 
-  const [picking, setPicking] = useState(searchParams.get('labelPhotos') === '1')
+  const [pickerMode, setPickerMode] = useState(capture ? 'capture' : searchParams.get('labelPhotos') === '1' ? 'upload' : null)
+  const picking = pickerMode !== null
+  const [unavailable, setUnavailable] = useState(false)
   const [photos, setPhotos] = useState<string[]>([])
   const edited = useRef(new Set<string>())
   const reviewing = photos.length > 0
@@ -162,7 +165,7 @@ function NewProductForm({ searchParams }: { searchParams: ProductSearchParams })
     }
     setForm(next)
     setPhotos(nextPhotos)
-    setPicking(false)
+    setPickerMode(null)
   }
 
   const handleChange = (name: string, value: string) => {
@@ -250,8 +253,11 @@ function NewProductForm({ searchParams }: { searchParams: ProductSearchParams })
                 >
                   Scan Product
                 </Link>{' '}
-                {picking ? <LabelPhotoPicker onReview={review} onCancel={() => setPicking(false)} /> : (
-                  <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => setPicking(true)}>
+                {unavailable && !picking && !reviewing && <p role="status">The captured label is no longer available. Choose photos again or enter the product manually.</p>}
+                {picking ? <LabelPhotoPicker capture={pickerMode === 'capture' ? capture : undefined}
+                  onReview={review} onCancel={() => setPickerMode(null)}
+                  onUnavailable={() => { setUnavailable(true); setPickerMode(null) }} /> : (
+                  <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => setPickerMode('upload')}>
                     {reviewing ? 'Read new photos' : 'Create from label photos'}
                   </button>
                 )}
@@ -309,8 +315,16 @@ function NewProductForm({ searchParams }: { searchParams: ProductSearchParams })
   )
 }
 
+function CapturedProductForm({ searchParams, nonce }: { searchParams: ProductSearchParams; nonce: string }) {
+  const { data: session } = useSession()
+  const account = session?.user?.email ?? null
+  return <NewProductForm key={account} searchParams={searchParams} capture={{ nonce, account }} />
+}
+
 function RoutedNewProductForm() {
   const searchParams = useSearchParams()
+  const nonce = searchParams.get('capturedLabel')
+  if (nonce !== null) return <CapturedProductForm key={searchParams.toString()} searchParams={searchParams} nonce={nonce} />
   return (
     <NewProductForm
       key={searchParams.toString()}
