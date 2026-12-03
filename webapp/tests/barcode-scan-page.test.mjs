@@ -99,7 +99,7 @@ let mountedView
 
 async function mount() {
   const { default: Page } = await import('../src/app/scan/page.tsx')
-  mountedView = render(React.createElement(Page))
+  await act(async () => { mountedView = render(React.createElement(Page)) })
   return mountedView.container
 }
 
@@ -1249,6 +1249,17 @@ test('scan page looks up manually entered barcodes', async () => {
   await settle(() => assert.equal(push.mock.calls.length, 1))
   assert.equal(push.mock.calls[0][0], '/intakes/new?productId=p9')
   assert.deepEqual(graphqlCalls.at(-1)[1], { barcode: '3017620422003' })
+})
+
+test('scanner ignores a second manual submit during departure', async () => {
+  const container = await mount()
+  await act(async () => buttonByText(container, 'Enter a barcode manually').click())
+  fireEvent.change(container.querySelector('#barcode-input'), { target: { value: '00123' } })
+  graphqlImpl = async () => ({ foodProductByBarcode: { product: { id: 'tea' } } })
+  await act(async () => fireEvent.submit(container.querySelector('form')))
+  await act(async () => fireEvent.submit(container.querySelector('form')))
+  assert.equal(graphqlCalls.filter(([op]) => op.includes('FoodProductByBarcode')).length, 1)
+  assert.equal(push.mock.calls.length, 1)
 })
 
 test('scan page ignores empty manual submissions', async () => {
