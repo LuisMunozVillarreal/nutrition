@@ -72,11 +72,11 @@ vi.doMock('@/lib/graphql', () => ({
     return graphqlImpl(...args)
   },
 }))
+vi.doMock('@/lib/labelDetection', () => ({ startLabelDetection: () => () => {} }))
 vi.doMock('@/lib/barcodeScanner', () => ({
-  isBarcodeDetectorSupported: () => supported,
   createBarcodeDetector: async () => {
     detectorCreateCalls += 1
-    return detector
+    return supported ? detector : null
   },
   startCameraStream: async (...args) => {
     cameraStartCalls += 1
@@ -825,7 +825,8 @@ test('intake mode without a day still routes a local product to intake', async (
   assert.equal(push.mock.calls[0][0], '/intakes/new?productId=p1')
 })
 
-test('scan page keeps the detected camera frame visible after stopping', async () => {
+test('non-staff scan page keeps the detected camera frame visible after stopping', async () => {
+  session = { user: { isStaff: false } }
   supported = true
   detector = {}
   cameraResult = { getTracks: () => [{ stop: vi.fn() }] }
@@ -946,6 +947,7 @@ test('scan page resets draft and pending manual state when intake context change
     ['mode', 'intake'],
     ['dayId', '8'],
   ])
+  cameraResult = null
   supported = false
   const { default: Page } = await import('../src/app/scan/page.tsx')
   await act(async () => { mountedView.rerender(React.createElement(Page)) })
@@ -1312,7 +1314,19 @@ test('scan page falls back when the camera stream cannot start', async () => {
   )
 })
 
-test('scan page stops the camera when no barcode is detected', async () => {
+test('staff can still photograph labels after the barcode reader fails', async () => {
+  supported = true
+  detector = {}
+  cameraResult = { getTracks: () => [] }
+  scanResult = null
+  const container = await mount()
+  assert.match(container.textContent, /Automatic barcode scanning is unavailable/)
+  assert.equal(buttonByText(container, 'Take photo').disabled, false)
+  assert.deepEqual(stopCalls, [])
+})
+
+test('non-staff scan page stops the camera when no barcode is detected', async () => {
+  session = { user: { isStaff: false } }
   supported = true
   detector = {}
   cameraResult = { getTracks: () => [] }
@@ -1327,7 +1341,8 @@ test('scan page stops the camera when no barcode is detected', async () => {
   assert.deepEqual(stopCalls, [cameraResult])
 })
 
-test('scan page switches to manual entry from the camera view', async () => {
+test('non-staff scan page switches to manual entry from the camera view', async () => {
+  session = { user: { isStaff: false } }
   supported = true
   detector = {}
   let resolveCamera
@@ -1347,7 +1362,8 @@ test('scan page switches to manual entry from the camera view', async () => {
   assert.deepEqual(stopCalls, [stream])
 })
 
-test('scan page stops an active scan when switching to manual entry', async () => {
+test('non-staff scan page stops an active scan when switching to manual entry', async () => {
+  session = { user: { isStaff: false } }
   supported = true
   detector = {}
   cameraResult = { getTracks: () => [] }
@@ -1467,7 +1483,8 @@ test('scan page disables manual lookup while searching', async () => {
   assert.equal(push.mock.calls[0][0], '/intakes/new?productId=p1')
 })
 
-test('scan page restarts the camera after a result', async () => {
+test.each([true, false])('scan another reads a second barcode for staff=%s', async isStaff => {
+  session = { user: { isStaff } }
   supported = true
   detector = {}
   cameraResult = { getTracks: () => [] }
@@ -1487,6 +1504,7 @@ test('scan page restarts the camera after a result', async () => {
     buttonByText(container, 'Scan another').click()
   })
   await settle(() => assert.equal(graphqlCalls.length, 3))
+  assert.equal(cameraStartCalls, isStaff ? 1 : 2)
   assert.deepEqual(graphqlCalls.at(-1)[1], { barcode: '123' })
 })
 

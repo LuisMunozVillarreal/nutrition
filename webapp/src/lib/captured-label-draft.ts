@@ -34,9 +34,9 @@ function currentOwner() {
 
 // Bind the JPEGs to the session at capture, not the session when Gemini finishes.
 const owners = new WeakMap<string[], Promise<string | null>>()
-export async function readCapturedLabel(photos: File[]): Promise<CapturedLabel> {
+export async function readCapturedLabel(photos: File[], signal?: AbortSignal): Promise<CapturedLabel> {
   const owner = currentOwner()
-  const value = await readLabelPhotos(photos)
+  const value = await readLabelPhotos(photos, signal)
   owners.set(value.photos, owner)
   return value
 }
