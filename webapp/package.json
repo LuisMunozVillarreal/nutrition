@@ -3,10 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "label-ocr:assets": "mkdir -p public/label-ocr/vendor && cp node_modules/tesseract-wasm/dist/lib.js node_modules/tesseract-wasm/dist/tesseract-core*.wasm node_modules/tesseract-wasm/LICENSE.md public/label-ocr/vendor/",
+    "predev": "npm run label-ocr:assets",
+    "prebuild": "npm run label-ocr:assets",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint . --max-warnings 0",
+    "lint": "eslint . --ignore-pattern public/label-ocr/vendor --max-warnings 0",
     "test": "vitest run --coverage",
     "cypress": "cypress open",
     "cypress:run": "cypress run"
@@ -38,6 +41,7 @@
     "eslint-config-next": "16.4.6",
     "jsdom": "^31.0.1",
     "tailwindcss": "^4",
+    "tesseract-wasm": "0.11.0",
     "typescript": "~6.0.3",
     "vite": "^8.3.8",
     "vitest": "5.1.1",
