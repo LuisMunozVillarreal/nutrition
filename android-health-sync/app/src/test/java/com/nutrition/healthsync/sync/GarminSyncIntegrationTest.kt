@@ -2,6 +2,7 @@ package com.nutrition.healthsync.sync
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.nutrition.healthsync.BuildConfig
 import com.nutrition.healthsync.TestKeyProvider
 import com.nutrition.healthsync.domain.DailySteps
 import com.nutrition.healthsync.domain.HealthActivity
@@ -16,6 +17,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.coroutines.Continuation
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -109,17 +111,44 @@ class GarminSyncIntegrationTest {
         assertEquals(1, records.map { it["observed_at"]!!.jsonPrimitive.content }.toSet().size)
     }
 
-    private fun coordinator(calls: MutableList<String>, bodies: MutableList<String> = mutableListOf()): SyncCoordinator {
+    @Test fun `steps and activities send the current build before and after renewal`() = runBlocking {
+        store.save(store.load()!!.copy(refreshToken = "r".repeat(43), accessExpiresAt = Instant.now().epochSecond + 900))
+        val calls = mutableListOf<String>()
+        val bodies = mutableListOf<String>()
+        coordinator(calls, bodies, rejectFirstUpload = true).syncNow()
+
+        val steps = "/api/health-sync/steps/"
+        val activities = "/api/health-sync/activities/"
+        val token = "/api/health-sync/token/"
+        assertEquals(listOf(steps, token, steps, activities, token, activities), calls)
+        assertTrue(BuildConfig.VERSION_CODE > 0)
+        for ((path, body) in calls.zip(bodies)) {
+            if (path == token) continue
+            val upload = HealthSyncJson.codec.parseToJsonElement(body).jsonObject
+            assertEquals(path, JsonPrimitive(BuildConfig.VERSION_NAME), upload["client_version"])
+            assertEquals(path, JsonPrimitive(BuildConfig.VERSION_CODE), upload["client_build"])
+        }
+    }
+
+    private fun coordinator(
+        calls: MutableList<String>,
+        bodies: MutableList<String> = mutableListOf(),
+        rejectFirstUpload: Boolean = false,
+    ): SyncCoordinator {
         val api = HealthSyncApi(OkHttpClient.Builder().addInterceptor { chain ->
             val path = chain.request().url.encodedPath
+            val reject = rejectFirstUpload && !path.endsWith("/token/") && path !in calls
             calls.add(path)
             bodies.add(Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8())
             val records = if (path.endsWith("/steps/")) {
                 """, "records":[{"date":"${LocalDate.now()}","status":"created"}]"""
             } else ""
-            val body = """{"summary":{"created":1,"updated":0,"unchanged":0,"skipped":0}$records}"""
+            val body = if (path.endsWith("/token/")) {
+                val replacement = HealthSyncJson.codec.parseToJsonElement(bodies.last()).jsonObject.getValue("next_refresh_token")
+                """{"access_token":"nhs_test","refresh_token":$replacement,"expires_in":900,"token_type":"Bearer","scope":"health-sync:steps"}"""
+            } else """{"summary":{"created":1,"updated":0,"unchanged":0,"skipped":0}$records}"""
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                .code(200).message("Response").body(body.toResponseBody()).build()
+                .code(if (reject) 401 else 200).message("Response").body(body.toResponseBody()).build()
         }.build())
         return SyncCoordinator(context).also {
             it.javaClass.getDeclaredField("api").apply { isAccessible = true }.set(it, api)

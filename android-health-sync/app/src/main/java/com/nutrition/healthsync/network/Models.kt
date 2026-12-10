@@ -1,5 +1,6 @@
 package com.nutrition.healthsync.network
 
+import com.nutrition.healthsync.BuildConfig
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -38,7 +39,11 @@ class TokenResponse(
 }
 
 @Serializable
-data class StepsUploadRequest(val records: List<StepUploadRecord>)
+data class StepsUploadRequest(
+    val records: List<StepUploadRecord>,
+    @SerialName("client_version") val clientVersion: String = BuildConfig.VERSION_NAME,
+    @SerialName("client_build") val clientBuild: Int = BuildConfig.VERSION_CODE,
+)
 
 @Serializable
 data class StepsUploadResponse(
@@ -72,7 +77,11 @@ data class StepUploadRecord(
 )
 
 @Serializable
-data class ActivitiesUploadRequest(val records: List<ActivityUploadRecord>)
+data class ActivitiesUploadRequest(
+    val records: List<ActivityUploadRecord>,
+    @SerialName("client_version") val clientVersion: String = BuildConfig.VERSION_NAME,
+    @SerialName("client_build") val clientBuild: Int = BuildConfig.VERSION_CODE,
+)
 
 @Serializable
 data class ActivitiesUploadResponse(val summary: StepsUploadSummary)

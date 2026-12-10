@@ -1,5 +1,6 @@
 package com.nutrition.healthsync.network
 
+import com.nutrition.healthsync.BuildConfig
 import com.nutrition.healthsync.storage.Pairing
 import com.nutrition.healthsync.storage.SyncReceipt
 import com.nutrition.healthsync.storage.SyncReceiptRecord
@@ -57,7 +58,7 @@ class HealthSyncJsonTest {
         )
 
         assertEquals(
-            "{\"records\":[{\"date\":\"2026-07-30\",\"steps\":8765,\"observed_at\":\"2026-07-31T08:15:30Z\"}]}",
+            """{"records":[{"date":"2026-07-30","steps":8765,"observed_at":"2026-07-31T08:15:30Z"}],"client_version":"${BuildConfig.VERSION_NAME}","client_build":${BuildConfig.VERSION_CODE}}""",
             json,
         )
     }
