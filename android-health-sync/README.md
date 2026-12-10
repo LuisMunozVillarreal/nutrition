@@ -83,6 +83,9 @@ Network contract:
   - Cabecera: `Authorization: Bearer ${DEVICE_TOKEN}`
   - JSON: `{"records":[{"source_record_id":"…","source_modified_at":"ISO-8601","observed_at":"ISO-8601","start_time":"ISO-8601","end_time":"ISO-8601","type":"run","active_kcals":420,"distance_km":7.25}]}`
 
+Ambas subidas incluyen, junto a `records`, los campos opcionales `client_version`
+(cadena) y `client_build` (entero positivo) de la app instalada, también al reintentar.
+
 No existe un hostname de despliegue integrado. La URL se introduce en tiempo de ejecución y se exige HTTPS; el manifiesto bloquea tráfico HTTP en texto claro.
 
 ## Sincronización
