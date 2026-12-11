@@ -12,12 +12,11 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Self
 
 from django.conf import settings
-from django.core.exceptions import ObjectDoesNotExist
-from django.db import IntegrityError, models, router, transaction
+from django.db import IntegrityError, connections, models, router, transaction
+from django.db.models.functions import Now
 from django.utils import timezone
 
 from apps.libs.basemodel import BaseModel
-from apps.plans.locks import lock_plan_owner
 
 if TYPE_CHECKING:
     from apps.users.models import User
@@ -152,25 +151,41 @@ class HealthSyncDevice(BaseModel):
             user__is_active=True, revoked_at=None, expires_at__gt=now
         ).exclude(auth_grant__access_expires_at__lte=now)
 
-    def lock_for_upload(self) -> Self | None:
-        """Revalidate the authenticated credential inside the receipt transaction."""
-        cls = type(self)
-        using = router.db_for_write(cls, instance=self)
-        try:
-            # Match refresh and device issuance: owner before device. Check
-            # expiry only after both waits; do not authorize a rotated token.
-            lock_plan_owner(using=using, user_id=self.user_id)
-            cls.objects.using(using).select_for_update().get(
-                pk=self.pk, user_id=self.user_id
-            )
-        except ObjectDoesNotExist:
-            return None
-        return (
+    def admit_upload(
+        self, kind: str, version: str | None, build: int | None
+    ) -> bool:
+        """Insert one receipt only if this bearer still authorizes its owner."""
+        using = router.db_for_write(HealthSyncUploadReceipt, instance=self)
+        db = connections[using]
+        authorized = (
             self._authorized()
-            .using(using)
-            .filter(pk=self.pk, token_hash=self.token_hash)
-            .first()
+            .filter(
+                pk=self.pk, user_id=self.user_id, token_hash=self.token_hash
+            )
+            .values_list(
+                "pk",
+                Now(),
+                models.Value(kind),
+                models.Value(version, output_field=models.CharField()),
+                models.Value(build, output_field=models.IntegerField()),
+            )
         )
+        select, params = authorized.query.get_compiler(using=using).as_sql()
+        # If a PostgreSQL DELETE is in flight, skip the removed device rather
+        # than inserting a receipt whose deferred FK check would fail. Never
+        # lock the joined owner or grant. SQLite starts directly as a writer.
+        device_lock = {
+            "postgresql": " FOR KEY SHARE OF health_sync_healthsyncdevice"
+        }
+        insert = (
+            "INSERT INTO health_sync_healthsyncuploadreceipt "
+            "(device_id, received_at, kind, client_version, client_build) "
+        )
+        with db.cursor() as cursor:
+            cursor.execute(
+                insert + select + device_lock.get(db.vendor, ""), params
+            )
+            return cursor.rowcount == 1
 
     @classmethod
     def authenticate(cls, raw_token: str) -> "HealthSyncDevice | None":
