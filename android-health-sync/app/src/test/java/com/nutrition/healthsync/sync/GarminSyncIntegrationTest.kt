@@ -1,8 +1,22 @@
 package com.nutrition.healthsync.sync
 
 import android.content.Context
+import android.os.Looper
+import android.widget.TextView
+import com.nutrition.healthsync.MainActivity
+import com.nutrition.healthsync.R
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.nutrition.healthsync.formatLastSync
+import java.time.ZoneId
 import com.nutrition.healthsync.BuildConfig
+import com.nutrition.healthsync.formatSyncReceipt
+import com.nutrition.healthsync.network.ApiException
+import java.util.Locale
 import com.nutrition.healthsync.TestKeyProvider
 import com.nutrition.healthsync.domain.DailySteps
 import com.nutrition.healthsync.domain.HealthActivity
@@ -48,6 +62,7 @@ class GarminSyncIntegrationTest {
         store.clear()
         store.save(Pairing("https://example.com", "valid-access"))
         GarminHealthData.permissions = HealthConnectDataSource.REQUIRED_READ_PERMISSIONS
+        GarminHealthData.dailySteps = listOf(DailySteps(LocalDate.now(), 123))
         GarminHealthData.stepReads = 0
         GarminHealthData.activityReads = 0
         GarminHealthData.activityRecords = 1
@@ -76,16 +91,102 @@ class GarminSyncIntegrationTest {
         assertEquals(1, result.recordsProcessed)
         assertEquals(0, GarminHealthData.stepReads)
         assertEquals(1, GarminHealthData.activityReads)
-        assertNull(store.load()!!.lastReceipt)
+        val receipt = store.load()!!.lastReceipt!!
+        assertTrue(receipt.records.isEmpty())
+        assertEquals("cycle", receipt.activities.single().type)
+        assertFalse(reopenedCyclingLog().contains("No daily step totals were sent"))
     }
 
-    @Test fun `combined upload preserves the acknowledged daily step receipt`() = runBlocking {
+    @Test fun `reopened overview distinguishes a no upload attempt from the prior cycling receipt`() = runBlocking {
+        GarminHealthData.permissions = HealthConnectDataSource.ACTIVITY_READ_PERMISSIONS
+        assertReceiptAfterNoUpload("/api/health-sync/activities/", "Cycling")
+    }
+
+    @Test fun `reopened empty steps receipt keeps its acknowledgement time after a no upload sync`() = runBlocking {
+        GarminHealthData.permissions = setOf(HealthConnectDataSource.READ_STEPS)
+        GarminHealthData.dailySteps = emptyList()
+        assertReceiptAfterNoUpload("/api/health-sync/steps/", "No daily step totals were sent")
+    }
+
+    private suspend fun assertReceiptAfterNoUpload(uploadPath: String, expectedContent: String) {
+        val calls = mutableListOf<String>()
+        val coordinator = coordinator(calls)
+        coordinator.syncNow()
+        val pairing = store.load()!!
+        // Give the prior acknowledgement a visibly different time, without sleeping or changing the clock.
+        val prior = pairing.lastReceipt!!.copy(acknowledgedAt = "2026-09-06T12:34:00Z")
+        store.save(pairing.copy(lastReceipt = prior))
+        GarminHealthData.permissions = HealthConnectDataSource.ACTIVITY_READ_PERMISSIONS
+        GarminHealthData.activityRecords = 0
+        val attempt = coordinator.syncNow()
+        assertEquals(listOf(uploadPath), calls)
+        assertEquals(prior, store.load()!!.lastReceipt)
+
+        WorkManagerTestInitHelper.initializeTestWorkManager(context,
+            Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val attemptText = screen.get().findViewById<TextView>(R.id.text_last_sync)
+            val receiptText = screen.get().findViewById<TextView>(R.id.text_sync_receipt)
+            val time = formatLastSync(attempt.observedAt.toString(), ZoneId.systemDefault(), Locale.ENGLISH)!!
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while ((!receiptText.text.contains(expectedContent) || !attemptText.text.contains(time)) && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue(receiptText.text.contains(expectedContent))
+            assertTrue(attemptText.text.contains(time))
+            assertTrue("Ambiguous attempt: ${attemptText.text}; receipt: ${receiptText.text}",
+                attemptText.text.contains("No upload sent"))
+            val acknowledged = formatLastSync(prior.acknowledgedAt, ZoneId.systemDefault(), Locale.ENGLISH)!!
+            val occurrences = Regex(Regex.escape(acknowledged)).findAll(receiptText.text).count()
+            assertEquals("Receipt should show $acknowledged once: ${receiptText.text}", 1, occurrences)
+        } finally {
+            screen.pause().stop().destroy()
+            WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
+    @Test fun `combined upload shows persisted steps and cycling on the reopened overview`() = runBlocking {
         val calls = mutableListOf<String>()
         val result = coordinator(calls).syncNow()
         assertEquals(listOf("/api/health-sync/steps/", "/api/health-sync/activities/"), calls)
         assertEquals(2, result.recordsProcessed)
         assertEquals(123L, store.load()!!.lastReceipt!!.records.single().steps)
         assertEquals(1, store.load()!!.lastReceipt!!.processed)
+
+        val text = reopenedCyclingLog()
+        for (detail in listOf("123 steps", "5 Sep 2026", "11:15", "30 min", "300 active kcal", "5.25 km")) {
+            assertTrue("Missing $detail in $text", text.contains(detail))
+        }
+    }
+
+    @Test fun `empty steps and cycling both appear on the reopened overview`() = runBlocking {
+        GarminHealthData.dailySteps = emptyList()
+        val calls = mutableListOf<String>()
+        val bodies = mutableListOf<String>()
+        coordinator(calls, bodies).syncNow()
+        assertEquals(listOf("/api/health-sync/steps/", "/api/health-sync/activities/"), calls)
+        assertTrue(HealthSyncJson.codec.parseToJsonElement(bodies.first()).jsonObject.getValue("records").jsonArray.isEmpty())
+        val text = reopenedCyclingLog()
+        assertTrue("Missing empty-step confirmation in $text", text.contains("No daily step totals were sent"))
+    }
+
+    private fun reopenedCyclingLog(): String {
+        val screen = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            val log = screen.get().findViewById<TextView>(R.id.text_sync_receipt)
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!log.text.contains("Cycling") && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            val text = log.text.toString()
+            assertTrue("Missing cycling in $text", text.contains("Cycling"))
+            return text
+        } finally {
+            screen.destroy()
+        }
     }
 
     @Test fun `existing step only users retain sync and receipts`() = runBlocking {
@@ -102,13 +203,45 @@ class GarminSyncIntegrationTest {
         GarminHealthData.activityRecords = 101
         val calls = mutableListOf<String>()
         val bodies = mutableListOf<String>()
-        coordinator(calls, bodies).syncNow()
+        val result = coordinator(calls, bodies).syncNow()
+        assertEquals(100, result.recordsProcessed)
+        assertEquals(1, result.recordsSkipped)
+        val receipt = store.load()!!.lastReceipt!!
+        assertEquals(101, receipt.activities.map { it.startTime }.distinct().size)
         assertEquals(List(2) { "/api/health-sync/activities/" }, calls)
         val batches = bodies.map { HealthSyncJson.codec.parseToJsonElement(it).jsonObject["records"]!!.jsonArray }
         assertEquals(listOf(100, 1), batches.map { it.size })
         val records = batches.flatten().map { it.jsonObject }
         assertEquals((1..101).map { "garmin-$it" }.toSet(), records.map { it["source_record_id"]!!.jsonPrimitive.content }.toSet())
         assertEquals(1, records.map { it["observed_at"]!!.jsonPrimitive.content }.toSet().size)
+        assertEquals(records.map { it.getValue("start_time").jsonPrimitive.content }, receipt.activities.map { it.startTime })
+        val rows = formatSyncReceipt(receipt, ZoneOffset.UTC, Locale.ENGLISH).lines().filter { it.startsWith("Cycling ·") }
+        assertEquals(101, rows.size)
+        assertTrue(rows.first().contains("5.25 km"))
+        assertFalse(rows.last().contains("km"))
+    }
+
+    @Test fun `background receipt shows acknowledged prefix when the final chunk fails`() = runBlocking {
+        GarminHealthData.permissions += HealthConnectDataSource.READ_IN_BACKGROUND
+        GarminHealthData.activityRecords = 101
+        val calls = mutableListOf<String>()
+        val failure = runCatching { coordinator(calls, failCall = 3).syncNow(requireBackgroundPermission = true) }.exceptionOrNull()
+        assertEquals(503, (failure as ApiException).statusCode)
+        assertEquals(listOf("/api/health-sync/steps/", "/api/health-sync/activities/", "/api/health-sync/activities/"), calls)
+        val text = formatSyncReceipt(store.load()!!.lastReceipt!!, ZoneOffset.UTC, Locale.ENGLISH)
+        assertTrue(text.contains("123 steps"))
+        assertEquals(100, text.lines().count { it.startsWith("Cycling ·") })
+        assertTrue(text.contains("100 of 101 acknowledged"))
+        assertTrue(text.contains("1 skipped"))
+    }
+
+    @Test fun `inconsistent activity acknowledgement does not replace the saved steps`() = runBlocking {
+        val calls = mutableListOf<String>()
+        val failure = runCatching { coordinator(calls, extraActivityCount = 1).syncNow() }.exceptionOrNull()
+        assertTrue(failure is SyncException)
+        val receipt = store.load()!!.lastReceipt!!
+        assertEquals(123L, receipt.records.single().steps)
+        assertTrue(receipt.activities.isEmpty())
     }
 
     @Test fun `steps and activities send the current build before and after renewal`() = runBlocking {
@@ -134,21 +267,30 @@ class GarminSyncIntegrationTest {
         calls: MutableList<String>,
         bodies: MutableList<String> = mutableListOf(),
         rejectFirstUpload: Boolean = false,
+        failCall: Int? = null,
+        extraActivityCount: Int = 0,
     ): SyncCoordinator {
         val api = HealthSyncApi(OkHttpClient.Builder().addInterceptor { chain ->
             val path = chain.request().url.encodedPath
             val reject = rejectFirstUpload && !path.endsWith("/token/") && path !in calls
             calls.add(path)
             bodies.add(Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8())
-            val records = if (path.endsWith("/steps/")) {
-                """, "records":[{"date":"${LocalDate.now()}","status":"created"}]"""
-            } else ""
+            val stepResults = if (path.endsWith("/steps/")) {
+                HealthSyncJson.codec.parseToJsonElement(bodies.last()).jsonObject.getValue("records").jsonArray.map {
+                    """{"date":${it.jsonObject.getValue("date")},"status":"created"}"""
+                }
+            } else null
+            val records = stepResults?.joinToString(prefix = """, "records":[""", postfix = "]") ?: ""
+            val count = if (path.endsWith("/activities/")) {
+                HealthSyncJson.codec.parseToJsonElement(bodies.last()).jsonObject.getValue("records").jsonArray.size + extraActivityCount
+            } else stepResults?.size ?: 0
+            val skipped = if (count == 100) 1 else 0
             val body = if (path.endsWith("/token/")) {
                 val replacement = HealthSyncJson.codec.parseToJsonElement(bodies.last()).jsonObject.getValue("next_refresh_token")
                 """{"access_token":"nhs_test","refresh_token":$replacement,"expires_in":900,"token_type":"Bearer","scope":"health-sync:steps"}"""
-            } else """{"summary":{"created":1,"updated":0,"unchanged":0,"skipped":0}$records}"""
+            } else """{"summary":{"created":${count - skipped},"updated":0,"unchanged":0,"skipped":$skipped}$records}"""
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                .code(if (reject) 401 else 200).message("Response").body(body.toResponseBody()).build()
+                .code(if (reject) 401 else if (calls.size == failCall) 503 else 200).message("Response").body(body.toResponseBody()).build()
         }.build())
         return SyncCoordinator(context).also {
             it.javaClass.getDeclaredField("api").apply { isAccessible = true }.set(it, api)
@@ -159,23 +301,26 @@ class GarminSyncIntegrationTest {
 /** Substitute the OS provider only, retaining HTTP, coordination and encrypted storage. */
 @Implements(HealthConnectDataSource::class, isInAndroidSdk = false)
 class GarminHealthData {
+    @Implementation fun availability() = androidx.health.connect.client.HealthConnectClient.SDK_AVAILABLE
+    @Implementation fun supportsBackgroundRead() = false
     @Implementation fun isAvailable() = true
     @Implementation fun grantedPermissions(continuation: Continuation<Set<String>>): Any = permissions
     @Implementation fun readDailySteps(lookbackDays: Long, continuation: Continuation<List<DailySteps>>): Any {
         stepReads++
         check(HealthConnectDataSource.READ_STEPS in permissions)
-        return listOf(DailySteps(LocalDate.now(), 123))
+        return dailySteps
     }
     @Implementation fun readGarminActivities(lookbackDays: Long, continuation: Continuation<List<HealthActivity>>): Any {
         activityReads++
         check(permissions.containsAll(HealthConnectDataSource.ACTIVITY_READ_PERMISSIONS))
-        val now = Instant.now()
+        val now = Instant.parse("2026-09-05T10:15:00Z")
         return (1..activityRecords).map { index ->
-            HealthActivity("garmin-$index", now, now.minusSeconds(index * 3600L), now.minusSeconds(index * 3600L - 1800), "run", 300, 5.0, ZoneOffset.UTC, ZoneOffset.UTC, observedAt = now)
+            HealthActivity("garmin-$index", now, now.minusSeconds(index * 3600L), now.minusSeconds(index * 3600L - 1800), "cycle", 300, if (index == 101) null else 5.25, ZoneOffset.ofHours(2), ZoneOffset.ofHours(2), observedAt = now)
         }
     }
     companion object {
         var permissions = emptySet<String>()
+        var dailySteps = emptyList<DailySteps>()
         var stepReads = 0
         var activityReads = 0
         var activityRecords = 1
