@@ -1,4 +1,25 @@
 # Local development
+
+## Health-sync upload metadata
+
+Authenticated `POST /api/health-sync/steps/` and `POST /api/health-sync/activities/`
+accept two optional top-level JSON fields alongside `records`:
+
+```json
+{"records": [], "client_version": "1.2.0", "client_build": 17}
+```
+
+`client_version` must be a nonblank, printable string of at most 64 characters.
+`client_build` must be a JSON integer from 1 to 2147483647. Omit either field
+when unknown; explicit `null` or an invalid value returns HTTP 400.
+
+After authentication and validation, the server stores one receipt with the
+request's device, upload kind, server timestamp, and reported metadata. Omitted
+fields are stored as NULL. Receipts contain no health values and are deleted
+with the device. A receipt records admission only: if an import stops midway,
+the receipt and any earlier committed records remain. The response format and
+last-success criteria are unchanged.
+
 ## DB setup
 
 1. Install `postgresql` server
