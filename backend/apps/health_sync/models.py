@@ -181,11 +181,26 @@ class HealthSyncDevice(BaseModel):
             "INSERT INTO health_sync_healthsyncuploadreceipt "
             "(device_id, received_at, kind, client_version, client_build) "
         )
-        with db.cursor() as cursor:
+        with transaction.atomic(using=using), db.cursor() as cursor:
             cursor.execute(
                 insert + select + device_lock.get(db.vendor, ""), params
             )
-            return cursor.rowcount == 1
+            if cursor.rowcount != 1:
+                return False
+            # The insert may have waited for the device lock past expiry.
+            if (
+                not self._authorized()
+                .using(using)
+                .filter(
+                    pk=self.pk,
+                    user_id=self.user_id,
+                    token_hash=self.token_hash,
+                )
+                .exists()
+            ):
+                transaction.set_rollback(True, using=using)
+                return False
+            return True
 
     @classmethod
     def authenticate(cls, raw_token: str) -> "HealthSyncDevice | None":
