@@ -68,6 +68,32 @@ def test_concurrent_empty_uploads(user, tmp_path, monkeypatch):
         ).fetchone() == (2,)
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("expiry", ["device", "grant"])
+def test_expiry_during_admission_rolls_back_receipt(user, mocker, expiry):
+    """Reject a credential that reaches its expiry as the insert acquires its lock."""
+    _, device = HealthSyncDevice.issue(user, "Phone")
+    deadline = device.expires_at
+    if expiry == "grant":
+        deadline -= datetime.timedelta(minutes=1)
+        HealthSyncGrant.objects.create(
+            device=device, access_expires_at=deadline
+        )
+    clock = mocker.patch.object(
+        timezone, "now", return_value=deadline - datetime.timedelta(seconds=1)
+    )
+
+    def advance_after_insert(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if sql.startswith("INSERT INTO health_sync_healthsyncuploadreceipt"):
+            clock.return_value = deadline
+        return result
+
+    with connection.execute_wrapper(advance_after_insert):
+        assert not device.admit_upload("steps", None, None)
+    assert not device.upload_receipts.exists()
+
+
 @pytest.mark.django_db
 def test_device_upload_history(client, user_factory):
     """Keep one snapshot per admitted request, even for legacy or empty batches."""
