@@ -1,21 +1,30 @@
-"""PostgreSQL lock compatibility for calendar cascade tombstones."""
+"""PostgreSQL lock compatibility for health-sync uploads and calendar deletes."""
 
+import datetime
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from queue import Queue
+from types import SimpleNamespace
 
 import pytest
 from django.db import connection, connections, transaction
 from django.utils import timezone
 
 from apps.exercises.models import Exercise
+from apps.exercises.schema import ExerciseMutation
 from apps.foods.models import CupboardItem, CupboardItemConsumption, Serving
-from apps.health_sync.models import ActivityImport
+from apps.health_sync import views
+from apps.health_sync.models import (
+    ActivityImport,
+    HealthSyncDevice,
+    HealthSyncUploadReceipt,
+)
 from apps.plans.locks import lock_plan_owner
 from apps.plans.models import Day, Intake
 from apps.users.models import User
+from tests.health_sync.test_api import post_json
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -33,6 +42,42 @@ def _connection_pid():
         cursor.execute("SET statement_timeout = '12s'")
         cursor.execute("SELECT pg_backend_pid()")
         return cursor.fetchone()[0]
+
+
+def test_account_delete_cascades_receipt_committed_after_collection(
+    user, client
+):
+    """Delete a late receipt even after the collector cleaned up children."""
+    token, device = HealthSyncDevice.issue(user, "Phone")
+    owner_id = user.pk
+
+    def upload():
+        try:
+            _connection_pid()
+            response = post_json(
+                client, "/api/health-sync/steps/", {"records": []}, token
+            )
+            assert response.status_code == 200
+            return device.upload_receipts.get().pk
+        finally:
+            connections.close_all()
+
+    receipt_ids = []
+
+    def before_device_delete(execute, sql, params, many, context):
+        if sql.startswith('DELETE FROM "health_sync_healthsyncdevice"'):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                receipt_ids.append(pool.submit(upload).result(timeout=15))
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(before_device_delete):
+        user.delete()
+    assert len(receipt_ids) == 1
+    assert not User.objects.filter(pk=owner_id).exists()
+    assert not HealthSyncDevice.objects.filter(pk=device.pk).exists()
+    assert not HealthSyncUploadReceipt.objects.filter(
+        pk=receipt_ids[0]
+    ).exists()
 
 
 def _wait_for_blocker(waiter_pid, blocker_pid):
@@ -208,3 +253,71 @@ def test_owner_lock_still_blocks_writers_and_user_deletion(
         holder.result(timeout=20)
         contender.result(timeout=20)
     assert User.objects.filter(pk=user.pk).exists() is not delete_owner
+
+
+@pytest.mark.parametrize("writer", ["manual_log", "bulk_delete"])
+def test_other_writers_can_commit_between_step_records(
+    user, client, week_plan_factory, intake_factory, mocker, writer
+):
+    """Release the first plan before importing a missing day or a lower plan PK."""
+    # pylint: disable=too-many-locals,too-many-arguments,too-many-positional-arguments
+    today = timezone.localdate()
+    low = week_plan_factory(
+        user=user, start_date=today - datetime.timedelta(days=13)
+    )
+    high = week_plan_factory(
+        user=user, start_date=today - datetime.timedelta(days=6)
+    )
+    first = high.days.get(day_num=1)
+    second = (low if writer == "bulk_delete" else high).days.get(day_num=2)
+    dates = [first.day, second.day]
+    if writer == "manual_log":
+        second.delete()
+    else:
+        intake_factory(day=first)
+        intake_factory(day=second)
+    token, _device = HealthSyncDevice.issue(user, "Phone")
+
+    def compete():
+        try:
+            _connection_pid()
+            if writer == "bulk_delete":
+                Intake.objects.filter(day__plan__in=[low, high]).delete()
+            else:
+                info = SimpleNamespace(
+                    context=SimpleNamespace(request=SimpleNamespace(user=user))
+                )
+                ExerciseMutation().create_exercise(
+                    info, type="walk", kcals=5, day_date=first.day.isoformat()
+                )
+        finally:
+            connections.close_all()
+
+    parse = views.parse_records
+
+    def interleave(payload):
+        parsed = parse(payload)
+        yield parsed[0]
+        # The real importer has left record one's atomic block at this point.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(compete).result(timeout=15)
+        yield parsed[1]
+
+    mocker.patch.object(views, "parse_records", interleave)
+    records = [
+        {
+            "date": day.isoformat(),
+            "steps": 42,
+            "observed_at": timezone.now().isoformat(),
+        }
+        for day in dates
+    ]
+    response = post_json(
+        client, "/api/health-sync/steps/", {"records": records}, token
+    )
+    assert response.status_code == 200
+    assert response.json()["summary"]["created"] == 2
+    assert not Intake.objects.filter(day__plan__in=[low, high]).exists()
+    assert Exercise.objects.filter(day=first).exists() == (
+        writer == "manual_log"
+    )

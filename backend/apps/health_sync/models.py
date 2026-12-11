@@ -12,10 +12,12 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Self
 
 from django.conf import settings
-from django.db import IntegrityError, models, transaction
+from django.core.exceptions import ObjectDoesNotExist
+from django.db import IntegrityError, models, router, transaction
 from django.utils import timezone
 
 from apps.libs.basemodel import BaseModel
+from apps.plans.locks import lock_plan_owner
 
 if TYPE_CHECKING:
     from apps.users.models import User
@@ -143,18 +145,39 @@ class HealthSyncDevice(BaseModel):
         return raw_token, device
 
     @classmethod
+    def _authorized(cls) -> models.QuerySet[Self]:
+        """Select credentials currently valid for either pairing flow."""
+        now = timezone.now()
+        return cls.objects.filter(
+            user__is_active=True, revoked_at=None, expires_at__gt=now
+        ).exclude(auth_grant__access_expires_at__lte=now)
+
+    def lock_for_upload(self) -> Self | None:
+        """Revalidate the authenticated credential inside the receipt transaction."""
+        cls = type(self)
+        using = router.db_for_write(cls, instance=self)
+        try:
+            # Match refresh and device issuance: owner before device. Check
+            # expiry only after both waits; do not authorize a rotated token.
+            lock_plan_owner(using=using, user_id=self.user_id)
+            cls.objects.using(using).select_for_update().get(
+                pk=self.pk, user_id=self.user_id
+            )
+        except ObjectDoesNotExist:
+            return None
+        return (
+            self._authorized()
+            .using(using)
+            .filter(pk=self.pk, token_hash=self.token_hash)
+            .first()
+        )
+
+    @classmethod
     def authenticate(cls, raw_token: str) -> "HealthSyncDevice | None":
         """Resolve an active device credential using constant-time comparison."""
         if not raw_token.startswith(TOKEN_PREFIX):
             return None
-        devices = list(
-            cls.objects.filter(
-                token_prefix=raw_token[:12],
-                user__is_active=True,
-                revoked_at=None,
-                expires_at__gt=timezone.now(),
-            ).exclude(auth_grant__access_expires_at__lte=timezone.now())
-        )
+        devices = list(cls._authorized().filter(token_prefix=raw_token[:12]))
         peppers = [
             str(settings.HEALTH_SYNC_TOKEN_PEPPER),
             *[
@@ -162,7 +185,7 @@ class HealthSyncDevice(BaseModel):
                 for value in settings.HEALTH_SYNC_TOKEN_PEPPER_FALLBACKS
             ],
         ]
-        matched: Self | None = None
+        matched: HealthSyncDevice | None = None
         for pepper in peppers:
             candidate = _token_digest(raw_token, pepper)
             for device in devices:
@@ -189,15 +212,35 @@ class HealthSyncDevice(BaseModel):
         device.updated_at = now
         return device
 
-    def mark_sync_success(self) -> None:
+    def mark_sync_success(self) -> bool:
         """Record a validated upload that processed at least one owned day."""
-        self.last_success_at = timezone.now()
-        self.save(update_fields=["last_success_at", "updated_at"])
+        now = timezone.now()
+        return bool(
+            type(self)
+            .objects.filter(pk=self.pk)
+            .update(last_success_at=now, updated_at=now)
+        )
 
     def revoke(self) -> None:
         """Revoke this device credential."""
         self.revoked_at = timezone.now()
         self.save(update_fields=["revoked_at", "updated_at"])
+
+
+class HealthSyncUploadReceipt(models.Model):
+    """Store request metadata, never a copy of the uploaded health records."""
+
+    # PostgreSQL also cascades at device DELETE (migration 0012) for receipts
+    # committed after collection. Keep ORM cleanup on both backends.
+    device = models.ForeignKey(
+        HealthSyncDevice,
+        on_delete=models.CASCADE,
+        related_name="upload_receipts",
+    )
+    received_at = models.DateTimeField(auto_now_add=True)
+    kind = models.CharField(max_length=10)
+    client_version = models.CharField(max_length=64, null=True)
+    client_build = models.PositiveIntegerField(null=True)
 
 
 class HealthSyncAuthorization(BaseModel):
