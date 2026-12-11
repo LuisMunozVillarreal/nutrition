@@ -23,8 +23,10 @@ import com.nutrition.healthsync.sync.SyncCoordinator
 import com.nutrition.healthsync.storage.SyncReceipt
 import com.nutrition.healthsync.storage.SyncReceiptRecord
 import java.text.NumberFormat
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -81,6 +83,39 @@ fun formatSkippedSummary(records: List<SyncReceiptRecord>): String? {
 }
 
 fun formatSyncReceipt(receipt: SyncReceipt, zoneId: ZoneId, locale: Locale): String {
+    val sections = mutableListOf<String>()
+    if (receipt.stepsAcknowledged) {
+        sections += formatStepReceipt(receipt, locale)
+    }
+    if (receipt.plannedActivities > 0) {
+        sections += buildString {
+            append("Garmin activities: ${receipt.activities.size} of ${receipt.plannedActivities} acknowledged")
+            if (receipt.skippedActivities > 0) append(" · ${receipt.skippedActivities} skipped")
+        }
+        val dateTime = DateTimeFormatter.ofPattern("d MMM uuuu, HH:mm XXX", locale)
+        val numbers = NumberFormat.getNumberInstance(locale)
+        for (activity in receipt.activities) {
+            val start = OffsetDateTime.parse(activity.startTime)
+            val seconds = Duration.between(start, OffsetDateTime.parse(activity.endTime)).seconds
+            val duration = if (seconds < 60) "$seconds sec" else "${seconds / 60} min"
+            val type = when (activity.type) {
+                "cycle" -> "Cycling"
+                "run" -> "Running"
+                "walk" -> "Walking"
+                "gym" -> "Gym"
+                else -> activity.type
+            }
+            sections += listOfNotNull(
+                type, start.format(dateTime), duration, "${activity.activeKcals} active kcal",
+                activity.distanceKm?.let { "${numbers.format(it)} km" },
+            ).joinToString(" · ")
+        }
+    }
+    formatLastSync(receipt.acknowledgedAt, zoneId, locale)?.let { sections += "Acknowledged $it" }
+    return sections.joinToString("\n")
+}
+
+private fun formatStepReceipt(receipt: SyncReceipt, locale: Locale): String {
     if (receipt.records.isEmpty()) return "No daily step totals were sent"
     val dateFormatter = DateTimeFormatter.ofPattern("d MMM uuuu", locale)
     val numberFormatter = NumberFormat.getIntegerInstance(locale)
@@ -97,7 +132,6 @@ fun formatSyncReceipt(receipt: SyncReceipt, zoneId: ZoneId, locale: Locale): Str
             val skippedUnit = if (receipt.skipped == 1) "day" else "days"
             append(" · ${receipt.skipped} $skippedUnit skipped")
         }
-        formatLastSync(receipt.acknowledgedAt, zoneId, locale)?.let { append(" · $it") }
     }
     val skipDetails = formatSkippedSummary(receipt.records)
     return listOfNotNull(summary, skipDetails, rows).joinToString("\n")
@@ -186,8 +220,10 @@ class MainActivity : ComponentActivity() {
             backgroundStateText.setText(
                 if (hasBackground) R.string.background_enabled else R.string.background_disabled,
             )
-            lastSyncText.text = coordinator.lastSync()?.let { raw ->
-                formatLastSync(raw, ZoneId.systemDefault(), Locale.ENGLISH)
+            lastSyncText.text = coordinator.lastSync()?.let { attempt ->
+                formatLastSync(attempt.observedAt, ZoneId.systemDefault(), Locale.ENGLISH)?.let { time ->
+                    if (attempt.noUpload) getString(R.string.last_sync_no_upload, time) else time
+                }
             } ?: getString(R.string.last_sync_never)
 
             PeriodicSyncScheduler.reconcile(this@MainActivity)
