@@ -1,9 +1,14 @@
 """Request-level history for authenticated health-sync uploads."""
 
 import datetime
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
-from django.db import IntegrityError
+from django.db import IntegrityError, connection, connections
+from django.test import Client
 from django.utils import timezone
 
 from apps.exercises.models import DaySteps, Exercise
@@ -15,6 +20,52 @@ from apps.health_sync.models import (
 )
 from tests.health_sync.test_activity_api import _record
 from tests.health_sync.test_api import post_json
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(
+    connection.vendor != "sqlite", reason="SQLite write contention"
+)
+def test_concurrent_empty_uploads(user, tmp_path, monkeypatch):
+    """Both legacy requests can write without upgrading a read transaction."""
+    token, device = HealthSyncDevice.issue(user, "Phone")
+    path = tmp_path / "admission.sqlite3"
+    # Django's shared-cache in-memory test DB uses different locking rules.
+    with closing(sqlite3.connect(path)) as db:
+        connection.connection.backup(db)
+    authenticated = threading.Barrier(2, timeout=10)
+    inserting = threading.Barrier(2, timeout=10)
+    parse = views.parse_records
+
+    def after_auth(payload):
+        authenticated.wait()
+        return parse(payload)
+
+    def before_insert(execute, sql, params, many, context):
+        if sql.lstrip().upper().startswith("INSERT INTO"):
+            inserting.wait()
+        return execute(sql, params, many, context)
+
+    def upload():
+        connection.settings_dict = {**connection.settings_dict, "NAME": path}
+        try:
+            with connection.execute_wrapper(before_insert):
+                return post_json(
+                    Client(), "/api/health-sync/steps/", {"records": []}, token
+                ).status_code
+        finally:
+            connections.close_all()
+
+    monkeypatch.setattr(views, "parse_records", after_auth)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        uploads = [pool.submit(upload) for _ in range(2)]
+        assert [future.result(timeout=20) for future in uploads] == [200, 200]
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute(
+            "SELECT count(*) FROM health_sync_healthsyncuploadreceipt "
+            "WHERE device_id = ? AND client_version IS NULL AND client_build IS NULL",
+            (device.pk,),
+        ).fetchone() == (2,)
 
 
 @pytest.mark.django_db
@@ -102,8 +153,8 @@ def test_receipt_failure_prevents_import(
     day = day_factory(plan__user=user, day=date)
     token, device = HealthSyncDevice.issue(user, "Phone")
     mocker.patch.object(
-        HealthSyncUploadReceipt.objects,
-        "create",
+        HealthSyncDevice,
+        "admit_upload",
         side_effect=IntegrityError("receipt failed"),
     )
     with pytest.raises(IntegrityError, match="receipt failed"):

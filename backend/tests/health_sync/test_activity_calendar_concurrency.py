@@ -21,6 +21,7 @@ from apps.health_sync.models import (
     HealthSyncDevice,
     HealthSyncUploadReceipt,
 )
+from apps.health_sync.services import parse_records
 from apps.plans.locks import lock_plan_owner
 from apps.plans.models import Day, Intake
 from apps.users.models import User
@@ -78,6 +79,47 @@ def test_account_delete_cascades_receipt_committed_after_collection(
     assert not HealthSyncUploadReceipt.objects.filter(
         pk=receipt_ids[0]
     ).exists()
+
+
+def test_account_delete_wins_at_receipt_admission(user, client, monkeypatch):
+    """Resume an authenticated upload after the collector deletes its device."""
+    token, device = HealthSyncDevice.issue(user, "Phone")
+    delete_pid = _connection_pid()
+    upload_pid = Queue()
+    device_deleted = threading.Event()
+
+    def pause_after_auth(payload):
+        upload_pid.put(_connection_pid())
+        assert device_deleted.wait(timeout=10)
+        return parse_records(payload)
+
+    def upload():
+        try:
+            return post_json(
+                client, "/api/health-sync/steps/", {"records": []}, token
+            )
+        finally:
+            connections.close_all()
+
+    def after_device_delete(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if sql.startswith('DELETE FROM "health_sync_healthsyncdevice"'):
+            device_deleted.set()
+            _wait_for_blocker(waiter_pid, delete_pid)
+        return result
+
+    monkeypatch.setattr(views, "parse_records", pause_after_auth)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(upload)
+        waiter_pid = upload_pid.get(timeout=10)
+        with connection.execute_wrapper(after_device_delete):
+            user.delete()
+        response = future.result(timeout=15)
+    assert response.status_code == 401
+    assert response.json() == {"error": "Authentication required"}
+    assert not User.objects.filter(pk=device.user_id).exists()
+    assert not HealthSyncDevice.objects.filter(pk=device.pk).exists()
+    assert not HealthSyncUploadReceipt.objects.exists()
 
 
 def _wait_for_blocker(waiter_pid, blocker_pid):

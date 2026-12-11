@@ -23,7 +23,6 @@ from apps.health_sync.models import (
     PAIRING_CODE_DIGITS,
     HealthSyncDevice,
     HealthSyncPairingCode,
-    HealthSyncUploadReceipt,
 )
 from apps.health_sync.services import (
     parse_activity_records,
@@ -311,18 +310,8 @@ def _upload[Record](
         version, build = _client_metadata(payload)
     except ValueError as exc:
         return _validation_error_response(exc)
-    with transaction.atomic():
-        device = device.lock_for_upload()
-        if device is None:
-            return JsonResponse(
-                {"error": "Authentication required"}, status=401
-            )
-        HealthSyncUploadReceipt.objects.create(
-            device=device,
-            kind=kind,
-            client_version=version,
-            client_build=build,
-        )
+    if not device.admit_upload(kind, version, build):
+        return JsonResponse({"error": "Authentication required"}, status=401)
     return _import_records(device, records, sync)
 
 
