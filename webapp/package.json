@@ -12,11 +12,11 @@
     "cypress:run": "cypress run"
   },
   "dependencies": {
-    "framer-motion": "^14.14.0",
+    "framer-motion": "^15.0.1",
     "graphql": "^17.1.0",
     "graphql-request": "^7.4.0",
-    "lucide-react": "^1.84.0",
-    "next": "16.4.6",
+    "lucide-react": "^1.88.0",
+    "next": "16.5.1",
     "next-auth": "^4.24.15",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -32,14 +32,14 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitest/coverage-v8": "5.1.2",
-    "cypress": "^15.21.2",
+    "cypress": "^16.5.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
-    "eslint-config-next": "16.4.6",
+    "eslint-config-next": "16.5.1",
     "jsdom": "^31.0.1",
     "tailwindcss": "^4",
-    "typescript": "~6.0.3",
-    "vite": "^8.4.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.1",
     "vitest": "5.1.2",
     "yaml": "^2.9.1"
   },
