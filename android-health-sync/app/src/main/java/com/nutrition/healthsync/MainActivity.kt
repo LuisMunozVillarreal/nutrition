@@ -82,10 +82,22 @@ fun formatSkippedSummary(records: List<SyncReceiptRecord>): String? {
     return lines.joinToString("\n")
 }
 
+private data class ReceiptRow(val date: LocalDate?, val start: Instant?, val text: String)
+
 fun formatSyncReceipt(receipt: SyncReceipt, zoneId: ZoneId, locale: Locale): String {
     val sections = mutableListOf<String>()
+    val rows = mutableListOf<ReceiptRow>()
     if (receipt.stepsAcknowledged) {
-        sections += formatStepReceipt(receipt, locale)
+        sections += formatStepSummary(receipt)
+        formatSkippedSummary(receipt.records)?.let { sections += it }
+        val dates = DateTimeFormatter.ofPattern("d MMM uuuu", locale)
+        val numbers = NumberFormat.getIntegerInstance(locale)
+        for (record in receipt.records) {
+            val date = runCatching { LocalDate.parse(record.date) }.getOrNull()
+            val label = date?.format(dates) ?: record.date
+            val status = formatRecordStatus(record.status, record.reason)
+            rows += ReceiptRow(date, null, "$label · ${numbers.format(record.steps)} steps · $status")
+        }
     }
     if (receipt.plannedActivities > 0) {
         sections += buildString {
@@ -105,27 +117,23 @@ fun formatSyncReceipt(receipt: SyncReceipt, zoneId: ZoneId, locale: Locale): Str
                 "gym" -> "Gym"
                 else -> activity.type
             }
-            sections += listOfNotNull(
+            val text = listOfNotNull(
                 type, start.format(dateTime), duration, "${activity.activeKcals} active kcal",
                 activity.distanceKm?.let { "${numbers.format(it)} km" },
             ).joinToString(" · ")
+            rows += ReceiptRow(start.toLocalDate(), start.toInstant(), text)
         }
     }
+    // A daily total has no start instant, so it follows that date's workouts.
+    rows.sortedWith(compareByDescending<ReceiptRow> { it.date }.thenByDescending { it.start })
+        .mapTo(sections) { it.text }
     formatLastSync(receipt.acknowledgedAt, zoneId, locale)?.let { sections += "Acknowledged $it" }
     return sections.joinToString("\n")
 }
 
-private fun formatStepReceipt(receipt: SyncReceipt, locale: Locale): String {
+private fun formatStepSummary(receipt: SyncReceipt): String {
     if (receipt.records.isEmpty()) return "No daily step totals were sent"
-    val dateFormatter = DateTimeFormatter.ofPattern("d MMM uuuu", locale)
-    val numberFormatter = NumberFormat.getIntegerInstance(locale)
-    val rows = receipt.records.sortedByDescending { it.date }.joinToString("\n") { record ->
-        val date = runCatching { LocalDate.parse(record.date).format(dateFormatter) }
-            .getOrDefault(record.date)
-        val status = formatRecordStatus(record.status, record.reason)
-        "$date · ${numberFormatter.format(record.steps)} steps · $status"
-    }
-    val summary = buildString {
+    return buildString {
         val acceptedUnit = if (receipt.processed == 1) "day" else "days"
         append("${receipt.processed} $acceptedUnit accepted")
         if (receipt.skipped > 0) {
@@ -133,8 +141,6 @@ private fun formatStepReceipt(receipt: SyncReceipt, locale: Locale): String {
             append(" · ${receipt.skipped} $skippedUnit skipped")
         }
     }
-    val skipDetails = formatSkippedSummary(receipt.records)
-    return listOfNotNull(summary, skipDetails, rows).joinToString("\n")
 }
 
 class MainActivity : ComponentActivity() {
