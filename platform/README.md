@@ -120,7 +120,7 @@ Choose one owner for the app entry points:
 ### Fresh-install image bootstrap
 
 This is an explicitly authorized operator procedure, not a CI deployment.
-Use Python 3, PyYAML and kubectl from the approved Nutrition checkout. Confirm
+Use Python 3.10 or newer, PyYAML and kubectl from the approved Nutrition checkout. Confirm
 `KUBE_CONTEXT` and the expected `kube-system` namespace UID privately. Keep CI frozen and `nutrition-apps` suspended, if
 present. No other reconciler may create the children during this procedure.
 Provision the prerequisites and Secrets above before proceeding.
