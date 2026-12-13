@@ -1,6 +1,10 @@
 """Offline contracts for the app-only Flux installation."""
 
+import json
+import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -11,6 +15,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class GitOpsContracts(unittest.TestCase):
     """Cluster ownership must not leak back into the application repo."""
+
+    def test_deploy_jobs_do_not_require_an_out_of_band_ssh_key(self):
+        # Given Flux (not the deploy jobs) fetches the app repository via SSH
+        config = yaml.safe_load((ROOT / ".circleci/config.yml").read_text())
+        for job in ("deploy-production", "deploy-staging", "deploy-preview"):
+            with self.subTest(job=job):
+                # When inspecting the deployment steps after checkout,
+                # then no historical extra SSH key is required on a fresh CI setup.
+                self.assertFalse(
+                    any(
+                        isinstance(step, dict) and "add_ssh_keys" in step
+                        for step in config["jobs"][job]["steps"]
+                    )
+                )
 
     def test_independent_source_and_ci_owned_images(self):
         """Render a complete standalone installation with stable CI targets."""
@@ -46,14 +64,95 @@ class GitOpsContracts(unittest.TestCase):
                 spec["postBuild"]["substituteFrom"][0]["name"],
                 "cluster-settings",
             )
+        # Given the existing staging child already inventories its Namespace,
+        # when the new parent adopts it, neither may share a prune target.
+        child_render = subprocess.check_output(
+            [
+                "kubectl",
+                "kustomize",
+                str(ROOT / "platform/k8s/overlays/staging"),
+            ],
+            text=True,
+        )
+
+        def namespaces(docs):
+            return {
+                d["metadata"]["name"] for d in docs if d["kind"] == "Namespace"
+            }
+
+        # Then preserve existing ownership rather than risking deletion on transfer.
         self.assertEqual(
-            {
-                d["metadata"]["name"]
-                for d in documents
-                if d["kind"] == "Namespace"
-            },
+            namespaces(yaml.safe_load_all(child_render)), {"nutrition-staging"}
+        )
+        self.assertEqual(namespaces(documents), {"nutrition-production"})
+        manual = (entry / "apps/namespaces.yaml").read_text()
+        self.assertEqual(
+            namespaces(yaml.safe_load_all(manual)),
             {"nutrition-production", "nutrition-staging"},
         )
+
+    def test_preview_workloads_fit_the_preview_role(self):
+        # Given a branch manifest and the staging overlay that the controller builds
+        generated = subprocess.check_output(
+            [
+                sys.executable,
+                str(ROOT / ".circleci/scripts/generate_flux_preview.py"),
+                "on",
+                "1" * 40,
+                "--dry-run",
+                "--domain",
+                "preview.example.test",
+            ],
+            text=True,
+        )
+        docs = list(yaml.safe_load_all(generated.split("\n", 1)[1]))
+        self.assertEqual(
+            next(d for d in docs if d["kind"] == "GitRepository")["spec"][
+                "ref"
+            ]["branch"],
+            "on",
+        )
+        namespace = next(d for d in docs if d["kind"] == "Namespace")
+        self.assertEqual(
+            namespace["metadata"]["annotations"][
+                "kustomize.toolkit.fluxcd.io/prune"
+            ],
+            "disabled",
+        )
+        spec = next(d["spec"] for d in docs if d["kind"] == "Kustomization")
+        self.assertEqual(
+            [item["newTag"] for item in spec["images"]], ["1" * 40] * 2
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            shutil.copytree(ROOT / "platform/k8s", base / "k8s")
+            # When Flux sets the target namespace and appends its generated patches
+            overlay = base / "k8s/overlays/staging"
+            path = overlay / "kustomization.yaml"
+            config = yaml.safe_load(path.read_text())
+            config["namespace"] = spec["targetNamespace"]
+            config["patches"].extend(spec["patches"])
+            config["images"] = spec["images"]
+            path.write_text(json.dumps(config))
+            result = subprocess.check_output(
+                ["kubectl", "kustomize", str(overlay)], text=True
+            )
+        # Then the impersonated account never needs a cluster-scoped Namespace write
+        for resource in yaml.safe_load_all(result):
+            self.assertNotEqual(resource["kind"], "Namespace")
+            self.assertEqual(
+                resource["metadata"]["namespace"], spec["targetNamespace"]
+            )
+            if resource["kind"] == "Deployment" and resource["metadata"][
+                "name"
+            ] in ("nutrition-backend", "nutrition-webapp"):
+                pod = resource["spec"]["template"]["spec"]
+                for container in (
+                    pod.get("initContainers", []) + pod["containers"]
+                ):
+                    self.assertTrue(
+                        container["image"].endswith(":" + "1" * 40)
+                    )
 
     def test_documented_bootstrap_and_preview_cutover(self):
         """The operator entry point cannot bypass the image/credential gates."""

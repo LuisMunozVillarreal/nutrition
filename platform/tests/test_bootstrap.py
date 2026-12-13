@@ -28,6 +28,7 @@ class BootstrapTests(unittest.TestCase):
         self.resources = {}
         self.events = []
         self.fail_verb = None
+        self.fail_write_name = None
         self.drop_seed = False
         self.concurrent_change = False
         self.output = io.StringIO()
@@ -57,16 +58,23 @@ class BootstrapTests(unittest.TestCase):
             body = json.loads(kwargs["input"])
             for item in body["items"]:
                 name = item["metadata"]["name"]
+                if name == self.fail_write_name:
+                    return subprocess.CompletedProcess(
+                        command, 1, "", "conflict"
+                    )
                 self.assertNotIn(name, self.resources)
                 self.assertIs(item["spec"]["suspend"], True)
                 self.assertNotIn("images", item["spec"])
                 item["metadata"]["resourceVersion"] = "1"
+                item["metadata"]["uid"] = "test-" + name
                 self.resources[name] = item
                 self.events.append(("create", name))
             output = ""
         elif verb == "patch":
             self.assertIn("--field-manager=flux-client-side-apply", args)
             name = args[2]
+            if name == self.fail_write_name:
+                return subprocess.CompletedProcess(command, 1, "", "conflict")
             resource = copy.deepcopy(self.resources[name])
             if self.concurrent_change:
                 resource["metadata"]["resourceVersion"] = "2"
@@ -181,6 +189,33 @@ class BootstrapTests(unittest.TestCase):
             for name in self.module.APPS:
                 preflight.check_preflight(name, name)
 
+    def test_retry_create_requires_the_reviewed_surviving_uid(self):
+        # Given only one object survived the original create request
+        self.fail_write_name = "nutrition-staging"
+        self.assertEqual(self.run_action("create"), 1)
+        self.fail_write_name = None
+        survivor = copy.deepcopy(self.resources["nutrition-production"])
+        args = ["create", "--context", "test-context", "--completed-uid"]
+        # When the operator confirms the wrong UID or supplies no checkpoint
+        self.assertEqual(self.run_action("create"), 1)
+        self.assertEqual(self.module.main(args + ["other"]), 1)
+        self.assertNotIn("nutrition-staging", self.resources)
+        # A UID alone is not authorization to adopt an unmarked installation.
+        del self.resources["nutrition-production"]["metadata"]["annotations"]
+        self.assertEqual(
+            self.module.main(args + [survivor["metadata"]["uid"]]), 1
+        )
+        self.assertNotIn("nutrition-staging", self.resources)
+        self.resources["nutrition-production"] = copy.deepcopy(survivor)
+        # Then only the missing child is created with the confirmed UID
+        self.assertEqual(
+            self.module.main(args + [survivor["metadata"]["uid"]]), 0
+        )
+        self.assertEqual(self.resources["nutrition-production"], survivor)
+        self.assertIs(
+            self.resources["nutrition-staging"]["spec"]["suspend"], True
+        )
+
     def test_create_never_adopts_existing_children(self):
         self.prepare()
         before = copy.deepcopy(self.resources)
@@ -238,6 +273,28 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.resources, {})
         self.assertNotIn("private-error-sentinel", self.output.getvalue())
 
+    def test_partial_seed_rejects_drift_and_can_finish_the_original_pair(self):
+        # Given the first child persisted its images but the second patch failed
+        self.assertEqual(self.run_action("create"), 0)
+        first, second = self.module.APPS
+        self.fail_write_name = second
+        self.assertEqual(self.run_action("seed"), 1)
+        self.fail_write_name = None
+        before = copy.deepcopy(self.resources)
+        # When the retry supplies a different pair it may not overwrite either child
+        self.assertEqual(self.run_action("seed", backend="c" * 40), 1)
+        self.assertEqual(self.resources, before)
+        # Then retrying with the original pair seeds only the unfinished child
+        self.events.clear()
+        self.assertEqual(self.run_action("seed"), 0)
+        self.assertEqual(
+            [e[1] for e in self.events if e[0] == "patch"], [second]
+        )
+        self.assertEqual(
+            self.resources[first]["spec"]["images"],
+            self.resources[second]["spec"]["images"],
+        )
+
     def test_seed_readback_detects_failed_persistence(self):
         self.assertEqual(self.run_action("create"), 0)
         self.drop_seed = True
@@ -246,6 +303,66 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(
             all(r["spec"]["suspend"] for r in self.resources.values())
         )
+
+    def test_partial_resume_requires_confirmed_active_uid_and_both_image_pairs(
+        self,
+    ):
+        # Given the second patch failed after the first child resumed
+        self.prepare()
+        first, second = self.module.APPS
+        self.fail_write_name = second
+        self.assertEqual(self.run_action("resume"), 1)
+        self.fail_write_name = None
+        args = [
+            "resume",
+            "--context",
+            "test-context",
+            "--backend-sha",
+            "a" * 40,
+            "--webapp-sha",
+            "b" * 40,
+            "--completed-uid",
+        ]
+        before = copy.deepcopy(self.resources)
+        # When a retry lacks the checkpoint, mismatches images, or names the wrong UID
+        self.assertEqual(self.run_action("resume"), 1)
+        self.assertEqual(self.module.main(args + ["other"]), 1)
+        uid = self.resources[first]["metadata"]["uid"]
+        self.resources[first]["spec"]["images"] = []
+        self.assertEqual(self.module.main(args + [uid]), 1)
+        self.assertEqual(self.resources[second], before[second])
+        self.resources = before
+        # Then the confirmed partial retry patches only the still-suspended child
+        self.events.clear()
+        self.assertEqual(self.module.main(args + [uid]), 0)
+        self.assertEqual(
+            [e[1] for e in self.events if e[0] == "patch"], [second]
+        )
+        self.assertIs(self.resources[second]["spec"]["suspend"], False)
+
+    def test_partial_resume_rejects_a_state_this_helper_could_not_leave(self):
+        # Given only the second child is active despite first-to-last patch ordering
+        self.prepare()
+        _, second = self.module.APPS
+        self.resources[second]["spec"]["suspend"] = False
+        self.events.clear()
+        # When an operator mistakes this external change for a partial resume
+        rc = self.module.main(
+            [
+                "resume",
+                "--context",
+                "test-context",
+                "--backend-sha",
+                "a" * 40,
+                "--webapp-sha",
+                "b" * 40,
+                "--completed-uid",
+                self.resources[second]["metadata"]["uid"],
+            ]
+        )
+        # Then nothing else is activated
+        self.assertEqual(rc, 1)
+        self.assertFalse(any(e[0] == "patch" for e in self.events))
 
     def test_concurrent_change_prevents_resume(self):
         self.prepare()

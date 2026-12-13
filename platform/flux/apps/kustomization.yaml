@@ -3,3 +3,12 @@ kind: Kustomization
 resources:
   - namespaces.yaml
   - applications.yaml
+# The operator namespace bootstrap file contains both. Keep staging only in
+# its pre-existing child inventory; moving it would risk pruning the live PVC.
+patches:
+  - patch: |-
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: nutrition-staging
+      $patch: delete

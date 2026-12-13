@@ -77,7 +77,7 @@ freeze. The extraction branch skips CI deployment to respect that freeze.
     - Generates a `GitRepository` and `Kustomization` manifest in memory.
     - Applies them **directly to the cluster** via `kubectl` (Pure Imperative).
     - **No files are committed** to the repo for previews.
-3.  **Flux Sync:** Flux detects the new resources, reconciles the PR branch's own Kubernetes manifests with the branch image tags and compatibility patches, substitutes `${BASE_DOMAIN}`, and creates a new Namespace (e.g., `nutrition-staging--my-branch`).
+3.  **Flux Sync:** CI creates the preview Namespace first. Flux reconciles the PR branch's own Kubernetes manifests inside it, using the branch image tags, compatibility patches and `${BASE_DOMAIN}` substitution.
 4.  **Access:** The app is available at `https://staging--my-branch.example.com`.
 
 ### 3. Cleanup
@@ -93,7 +93,6 @@ This removes the Kustomization, GitRepository, and Namespace from the cluster.
 # CI Config
 Kubeconfig is expected to be in the `KUBECONFIG_DATA_BASE64` environment variable for both CircleCI and GitHub Actions.
 
-To create the contento of the variable, execute:
-```bash
-base64 -w 0 ~/.kube/config > kubeconfig
-```
+Use a dedicated credential for the intended cluster. Deliver its encoded bytes
+directly to each CI secret store, never to a file in this checkout. See the
+[CI recovery prerequisites](platform/README.md#preview-and-ci-contract).

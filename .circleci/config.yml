@@ -335,7 +335,7 @@ jobs:
       - run:
           name: Render standalone application GitOps contracts
           command: |
-            python3 -m pip install PyYAML==6.0.3
+            python3 -m pip install PyYAML==6.0.3 click==8.3.1
             python3 -m unittest discover -s platform/tests -v
 
   deploy-preview:
@@ -344,14 +344,12 @@ jobs:
       - image: cimg/python:3.12
     steps:
       - checkout
-      - add_ssh_keys:
-          fingerprints:
-            - "SHA256:eUMnZKevcHtp4GT33VoOns8oPBGWlMP3oPHfhmlfW9k"
       - kubernetes/install
       - setup-kubeconfig
       - run:
           name: Generate Flux Preview
           command: |
+            python3 -m pip install click==8.3.1
             python3 .circleci/scripts/generate_flux_preview.py "$CIRCLE_BRANCH" "$CIRCLE_SHA1"
       - run:
           name: Clone Secrets to Preview Namespace
@@ -442,9 +440,6 @@ jobs:
       - image: cimg/python:3.12
     steps:
       - checkout
-      - add_ssh_keys:
-          fingerprints:
-            - "SHA256:eUMnZKevcHtp4GT33VoOns8oPBGWlMP3oPHfhmlfW9k"
       - kubernetes/install
       - setup-kubeconfig
       - rollout-compatible-images:
@@ -457,9 +452,6 @@ jobs:
       - image: cimg/python:3.12
     steps:
       - checkout
-      - add_ssh_keys:
-          fingerprints:
-            - "SHA256:eUMnZKevcHtp4GT33VoOns8oPBGWlMP3oPHfhmlfW9k"
       - kubernetes/install
       - setup-kubeconfig
       - rollout-compatible-images:
