@@ -10,12 +10,14 @@ import {
 
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
+import { startLabelDetection } from '@/lib/labelDetection'
+import LabelCapture from './LabelCapture'
 import { useSession } from 'next-auth/react'
 import { graphqlRequest, gql } from '@/lib/graphql'
 import {
+  type BarcodeDetectorLike,
   captureVideoFrame,
   createBarcodeDetector,
-  isBarcodeDetectorSupported,
   readBarcodeFromVideo,
   startCameraStream,
   stopCameraStream,
@@ -112,19 +114,22 @@ const REQUIRED_NUTRIENTS: Array<
   'energyKcal' | 'proteinG' | 'fatG' | 'carbsG'
 > = ['energyKcal', 'proteinG', 'fatG', 'carbsG']
 
-function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, intakeDetails }: { intakeMode: boolean; productMode: boolean; intakeDayId: string | null; intakeDayDate: string | null; intakeDetails: string }) {
+function ScanPageContent({ isStaff, intakeMode, productMode, intakeDayId, intakeDayDate, intakeDetails }: { isStaff: boolean; intakeMode: boolean; productMode: boolean; intakeDayId: string | null; intakeDayDate: string | null; intakeDetails: string }) {
   const router = useRouter()
-  const { data: session } = useSession()
-  const isStaff = session?.user?.isStaff === true
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const lookupGenerationRef = useRef(0)
   const leavingRef = useRef(false)
   const scanControllerRef = useRef<AbortController | null>(null)
-  const activeStreamRef = useRef<MediaStream | null>(null)
+  const [live, setLive] = useState<{ video: HTMLVideoElement; detector: BarcodeDetectorLike | null; signal: AbortSignal } | null>(null)
+  const [cameraAttempt, setCameraAttempt] = useState(0)
+  const [likelyLabel, setLikelyLabel] = useState(false)
+  const photoSelection = useRef(false)
+  const [hasSelection, setHasSelection] = useState(false)
   const [frameCaptured, setFrameCaptured] = useState(false)
   const [cameraState, setCameraState] = useState<CameraState>('starting')
   const [manual, setManual] = useState(false)
+  const [knownBarcode, setKnownBarcode] = useState<string>()
   const [barcodeInput, setBarcodeInput] = useState('')
   const [searching, setSearching] = useState(false)
   const [lookup, setLookup] = useState<{
@@ -140,10 +145,6 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     leavingRef.current = true
     lookupGenerationRef.current += 1
     scanControllerRef.current?.abort()
-    if (activeStreamRef.current) {
-      stopCameraStream(activeStreamRef.current)
-      activeStreamRef.current = null
-    }
     router.push(destination)
   }, [router])
 
@@ -168,6 +169,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     if (leavingRef.current) return
     const generation = ++lookupGenerationRef.current
     setSearching(true)
+    setKnownBarcode(barcode)
     setError(null)
     try {
       const res = await graphqlRequest<BarcodeLookupResult>(LOOKUP_QUERY, {
@@ -203,29 +205,22 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     lookupGenerationRef.current += 1
   }, [intakeDayId, intakeDayDate, intakeDetails])
 
+  const cameraEnabled = isStaff || !manual
   useEffect(() => {
-    if (manual) return
-    let cancelled = false
-    let activeStream: MediaStream | null = null
-    const scanController = new AbortController()
-    scanControllerRef.current = scanController
-    // The video element is mounted whenever this effect runs: the initial
-    // state renders it, and restart() re-renders it before bumping scanKey.
+    if (!cameraEnabled) return
+    const controller = new AbortController()
+    scanControllerRef.current = controller
+    const { signal } = controller
     const video = videoRef.current!
-
     const start = async () => {
-      if (!isBarcodeDetectorSupported()) {
-        setCameraState('unavailable')
-        return
-      }
       const detector = await createBarcodeDetector()
-      if (cancelled || scanController.signal.aborted) return
-      if (!detector) {
+      if (signal.aborted) return
+      if (!detector && !isStaff) {
         setCameraState('unavailable')
         return
       }
-      const stream = await startCameraStream(video, scanController.signal)
-      if (cancelled || scanController.signal.aborted) {
+      const stream = await startCameraStream(video, signal)
+      if (signal.aborted) {
         stopCameraStream(stream)
         return
       }
@@ -233,50 +228,56 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
         setCameraState('unavailable')
         return
       }
-      activeStream = stream
-      activeStreamRef.current = stream
+      signal.addEventListener('abort', () => stopCameraStream(stream), { once: true })
+      if (isStaff) {
+        const stop = startLabelDetection(video, likely => {
+          if (!signal.aborted) setLikelyLabel(likely)
+        })
+        signal.addEventListener('abort', stop, { once: true })
+      }
+      setLive({ video, detector, signal })
       setCameraState('active')
-      const value = await readBarcodeFromVideo(
-        video,
-        detector,
-        scanController.signal,
-      )
-      if (cancelled) return
-      if (!value) {
-        stopCameraStream(stream)
-        activeStream = null
-        activeStreamRef.current = null
-        setCameraState('unavailable')
-        return
-      }
-      const canvas = canvasRef.current!
-      setFrameCaptured(captureVideoFrame(video, canvas))
-      stopCameraStream(stream)
-      activeStream = null
-      activeStreamRef.current = null
-      setCameraState('stopped')
-      searchBarcode(value)
     }
-
     void start()
+    return () => controller.abort()
+  }, [cameraEnabled, cameraAttempt, isStaff])
 
-    return () => {
-      cancelled = true
-      scanController.abort()
-      scanControllerRef.current = null
-      if (activeStreamRef.current === activeStream && activeStream) {
-        stopCameraStream(activeStream)
-        activeStreamRef.current = null
+  useEffect(() => {
+    if (manual || !live?.detector) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, live.signal])
+    const scan = async () => {
+      const value = await readBarcodeFromVideo(live.video, live.detector!, signal)
+      if (signal.aborted || photoSelection.current) return
+      if (!isStaff) {
+        if (value) setFrameCaptured(captureVideoFrame(live.video, canvasRef.current!))
+        scanControllerRef.current!.abort()
+        setCameraState(value ? 'stopped' : 'unavailable')
+      } else if (!value) {
+        setLive({ ...live, detector: null })
       }
+      if (value) void searchBarcode(value)
     }
-  }, [manual, scanKey, searchBarcode])
+    void scan()
+    return () => controller.abort()
+  }, [live, manual, isStaff, scanKey, searchBarcode])
 
   const handleManualSubmit = (event: FormEvent) => {
     event.preventDefault()
     const barcode = barcodeInput.trim()
-    if (!barcode) return
+    if (!barcode || photoSelection.current) return
     searchBarcode(barcode)
   }
+
+  const openProductDraft = useCallback((params: URLSearchParams) => {
+    params.set('fromBarcodeScan', '1')
+    if (!productMode) {
+      params.set('fromMealLog', '1')
+      if (intakeDayId) params.set('intakeDayId', intakeDayId)
+      else if (intakeDayDate !== null) params.set('intakeDayDate', intakeDayDate)
+    }
+    navigate(`/products/new?${params.toString()}`)
+  }, [intakeDayId, intakeDayDate, navigate, productMode])
 
   const createFromDraft = useCallback(
     (draft: OpenFoodFactsDraft) => {
@@ -287,36 +288,44 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
           params.set(field, String(value))
         }
       }
-      params.set('fromBarcodeScan', '1')
-      if (!productMode) {
-        params.set('fromMealLog', '1')
-        if (intakeDayId) params.set('intakeDayId', intakeDayId)
-        else if (intakeDayDate !== null) params.set('intakeDayDate', intakeDayDate)
-      }
-      navigate(`/products/new?${params.toString()}`)
+      openProductDraft(params)
     },
-    [intakeDayId, intakeDayDate, intakeDetails, navigate, productMode],
+    [intakeDetails, openProductDraft],
   )
 
-  const createFromBarcode = useCallback((barcode: string) => {
+  const createFromBarcode = useCallback((barcode: string | undefined, labelPhotos = false) => {
     const params = new URLSearchParams(intakeDetails)
-    params.set('barcode', barcode)
-    params.set('fromBarcodeScan', '1')
-    if (!productMode) {
-      params.set('fromMealLog', '1')
-      if (intakeDayId) params.set('intakeDayId', intakeDayId)
-      else if (intakeDayDate !== null) params.set('intakeDayDate', intakeDayDate)
+    if (barcode) params.set('barcode', barcode)
+    if (labelPhotos) params.set('labelPhotos', '1')
+    openProductDraft(params)
+  }, [intakeDetails, openProductDraft])
+
+  // Claim the draft on shutter press, before the browser finishes encoding the still.
+  const updateSelection = (selected: boolean) => {
+    photoSelection.current = selected
+    setHasSelection(selected)
+    if (selected) {
+      lookupGenerationRef.current += 1
+      setSearching(false)
+      setLookup(null)
+      setError(null)
+    } else {
+      setScanKey(key => key + 1)
     }
-    navigate(`/products/new?${params.toString()}`)
-  }, [intakeDayId, intakeDayDate, intakeDetails, navigate, productMode])
+  }
 
   const restart = () => {
     lookupGenerationRef.current += 1
     setLookup(null)
     setError(null)
     setManual(false)
+    setKnownBarcode(undefined)
     setFrameCaptured(false)
-    setCameraState('starting')
+    if (cameraState !== 'active') {
+      setLive(null)
+      setCameraState('starting')
+      setCameraAttempt(n => n + 1)
+    }
     setScanKey((key) => key + 1)
   }
 
@@ -432,13 +441,18 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
                   No product found for barcode {lookup.barcode}.
                 </p>
                 {isStaff ? (
-                  <button
-                    type="button"
-                    onClick={() => createFromBarcode(lookup.barcode)}
-                    className="rounded-lg bg-slate-900 px-4 py-2 text-sm text-white"
-                  >
-                    Review and create product
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => createFromBarcode(lookup.barcode)}
+                      className="rounded-lg bg-slate-900 px-4 py-2 text-sm text-white"
+                    >
+                      Review and create product
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={() => createFromBarcode(lookup.barcode, true)}>
+                      Create from label photos
+                    </button>
+                  </div>
                 ) : (
                   <p className="text-slate-600">
                     A staff user must review and create this product.
@@ -457,7 +471,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
         )}
 
         <div data-testid="camera-panel">
-      {!manual && cameraState !== 'unavailable' && (
+      {cameraEnabled && cameraState !== 'unavailable' && (
         <div data-testid="camera-view" className="w-full space-y-4">
           <video
             ref={videoRef}
@@ -473,18 +487,26 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
           {cameraState === 'starting' && (
             <p className="text-slate-500">Starting camera...</p>
           )}
-          {cameraState === 'active' && (
+          {cameraState === 'active' && !manual && (
             <p className="text-slate-500">
-              Point the camera at a product barcode.
+              {live!.detector ? 'Point the camera at a product barcode.' : 'Automatic barcode scanning is unavailable. Type the barcode or take a label photo.'}
             </p>
           )}
-          <button
+          {isStaff && live && (
+            <LabelCapture video={live.video} session={live.signal} onSelection={updateSelection} likely={likelyLabel} onDraft={nonce => {
+              const params = new URLSearchParams(intakeDetails)
+              params.set('capturedLabel', nonce)
+              if (knownBarcode) params.set('barcode', knownBarcode)
+              openProductDraft(params)
+            }} />
+          )}
+          {!manual && <button
             type="button"
             onClick={() => setManual(true)}
             className="text-slate-600 underline"
           >
             Type barcode instead
-          </button>
+          </button>}
         </div>
       )}
 
@@ -500,14 +522,14 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
             <input
               id="barcode-input"
               value={barcodeInput}
-              onChange={(event) => setBarcodeInput(event.target.value)}
+              onChange={(event) => { setBarcodeInput(event.target.value); setKnownBarcode(undefined) }}
               placeholder="e.g. 3017620422003"
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
           </div>
           <button
             type="submit"
-            disabled={searching}
+            disabled={searching || hasSelection}
             className="rounded-lg bg-slate-900 px-4 py-2 text-sm text-white disabled:opacity-50"
           >
             {searching ? 'Looking up...' : 'Look up'}
@@ -515,10 +537,16 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
         </form>
       )}
 
-      {!manual && cameraState === 'stopped' && searching && (
+      {!manual && searching && (
         <p className="text-slate-600">Barcode detected. Looking up product...</p>
       )}
 
+      {isStaff && cameraState === 'unavailable' && (
+        <div>
+          <p role="alert">Camera unavailable. Check camera permissions or choose photos from your device.</p>
+          <button type="button" className="btn btn-secondary" onClick={() => createFromBarcode(knownBarcode, true)}>Choose label photos instead</button>
+        </div>
+      )}
       {!manual && cameraState === 'unavailable' && (
         <p className="text-slate-600">
           Camera barcode scanning is not available here.{' '}
@@ -553,6 +581,8 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
 }
 
 export default function ScanPage() {
+  const { data: session } = useSession()
+  const isStaff = session?.user?.isStaff === true
   const searchParams = useSearchParams()
   const productMode = searchParams.get('mode') === 'product'
   const intakeMode = searchParams.get('mode') === 'intake'
@@ -573,7 +603,8 @@ export default function ScanPage() {
     : null
   return (
     <ScanPageContent
-      key={JSON.stringify([productMode, intakeMode, intakeDayId, intakeDayDate, intakeDetails.toString()])}
+      key={JSON.stringify([session?.user?.email, isStaff, productMode, intakeMode, intakeDayId, intakeDayDate, intakeDetails.toString()])}
+      isStaff={isStaff}
       intakeMode={intakeMode}
       intakeDayId={intakeDayId}
       intakeDayDate={intakeDayDate}
