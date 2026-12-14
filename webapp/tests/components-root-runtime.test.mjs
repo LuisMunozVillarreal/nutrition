@@ -963,6 +963,36 @@ test('Dashboard refreshes on window focus and document visibility changes', asyn
   await waitFor(() => assert.equal(state.request.mock.calls.length, 3))
 })
 
+test.each(['focus', 'visibilitychange'])('Dashboard keeps View all focused during a %s refresh across dates', async (event) => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(new Date(2026, 1, 3, 12))
+    state.status = 'authenticated'
+    state.session = { accessToken: 't', user: { name: 'N' } }
+    const refresh = Promise.withResolvers()
+    state.request.mockResolvedValueOnce(dashboardPayload({
+      todayNutrition: { id: '7', day: '2026-02-03', energyKcal: 100, energyKcalGoal: 2000, intakeCount: 1 },
+    })).mockReturnValueOnce(refresh.promise)
+    render(React.createElement(Dashboard))
+    const viewAll = await screen.findByRole('link', { name: 'View all' })
+    viewAll.focus()
+    assert.ok(screen.getByRole('link', { name: 'Open diary' }))
+
+    vi.setSystemTime(new Date(2026, 1, 4, 9))
+    await act(async () => { fireEvent(event === 'focus' ? window : document, new Event(event)) })
+    assert.equal(state.request.mock.calls.length, 2)
+    assert.ok(document.activeElement === viewAll)
+    assertLoggingLinks()
+    assert.ok(screen.getByRole('link', { name: 'Choose a day' }))
+
+    await act(async () => { refresh.resolve(dashboardPayload({ latestWeight: 72 })) })
+    assert.match(document.body.textContent, /72 kg/)
+    assert.ok(document.activeElement === viewAll)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('Dashboard schedules the midnight refresh and reloads data', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {

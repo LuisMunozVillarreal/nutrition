@@ -151,7 +151,7 @@ export default function Dashboard() {
         <div role="alert" className="today-panel">
           Dashboard data could not be loaded. Please refresh and try again.
         </div>
-      ) : loading ? (
+      ) : loading && !response ? (
         <div role="status" className="today-panel">Loading dashboard…</div>
       ) : (
         <div className="today-grid">
