@@ -375,6 +375,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
   }, [intakeDayId, intakeDayDate, intakeDetails, navigate, productMode])
 
   const restart = () => {
+    if (leavingRef.current) return
     lookupGenerationRef.current += 1
     setSearching(false)
     setLookup(null)

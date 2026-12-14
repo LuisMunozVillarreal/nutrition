@@ -232,6 +232,27 @@ test('manual entry can restart the camera after food search clears a barcode res
   assert.match(container.textContent, /Point the camera/)
 })
 
+test('Use camera cannot reopen the stream while a matched intake is navigating', async () => {
+  scanSearchParams = new URLSearchParams('mode=intake')
+  supported = true
+  detector = {}
+  cameraResult = { getTracks: () => [] }
+  scanResult = new Promise(() => {})
+  graphqlImpl = async (operation) => operation.includes('MostUsedFoods')
+    ? { mostUsedFoods: [] }
+    : { foodProductByBarcode: { product: { id: 'p1' } } }
+  const container = await mount()
+  await settle(() => assert.equal(scanSignals.length, 1))
+  fireEvent.click(buttonByText(container, 'Type barcode instead'))
+  fireEvent.change(container.querySelector('#barcode-input'), { target: { value: '123' } })
+  fireEvent.submit(container.querySelector('form'))
+  // The mocked router records the push but keeps the scanner mounted.
+  await settle(() => assert.equal(push.mock.calls.length, 1))
+  await act(async () => { fireEvent.click(buttonByText(container, 'Use camera')) })
+  assert.equal(cameraStartCalls, 1)
+  assert.equal(stopCalls.length, 1)
+})
+
 test('restarting the camera cancels a pending manual lookup and re-enables manual entry', async () => {
   scanSearchParams = new URLSearchParams('mode=intake')
   supported = true
