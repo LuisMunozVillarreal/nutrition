@@ -1,0 +1,14 @@
+<resources>
+    <color name="dash_bg">#0D1627</color>
+    <color name="dash_card">#18253A</color>
+    <color name="dash_text">#EEF3FF</color>
+    <color name="dash_muted">#ACBDD6</color>
+    <color name="dash_blue">#ADC4FF</color>
+    <color name="dash_soft">#24355C</color>
+    <color name="dash_green">#72E3BC</color>
+    <color name="dash_mint">#143F39</color>
+    <color name="dash_border">#2B3950</color>
+    <color name="dash_warn">#FFCB84</color>
+    <color name="dash_wash">#422F21</color>
+    <bool name="light_bars">false</bool>
+</resources>

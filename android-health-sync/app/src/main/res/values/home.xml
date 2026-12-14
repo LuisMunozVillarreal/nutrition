@@ -1,0 +1,9 @@
+<resources>
+    <string name="home_settings">Sync settings</string>
+    <string name="home_steps">Daily steps</string>
+    <string name="home_garmin">Garmin activities</string>
+    <string name="home_health">Health Connect</string>
+    <string name="home_auto">Automatic sync</string>
+    <string name="home_upload">Last upload</string>
+    <string name="home_details">View upload details</string>
+</resources>

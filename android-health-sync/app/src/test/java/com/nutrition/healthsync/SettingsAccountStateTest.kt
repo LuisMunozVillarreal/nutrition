@@ -2,11 +2,13 @@ package com.nutrition.healthsync
 
 import android.content.Context
 import android.widget.TextView
+import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.google.android.material.button.MaterialButton
+import com.nutrition.healthsync.health.HealthConnectDataSource
 import com.nutrition.healthsync.storage.Pairing
 import com.nutrition.healthsync.storage.SecurePairingStore
 import java.security.Key
@@ -48,6 +50,51 @@ class SettingsAccountStateTest {
         Security.removeProvider("AccountStateTestKeys")
     }
 
+    @Test fun `settings explains when edits apply and separates health access from account state`() {
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val activity = controller.get()
+        awaitAccountStatus(activity, "Disconnected")
+        val scroll = activity.findViewById<android.widget.ScrollView>(R.id.settings_scroll)
+        val labels = scroll.allViews.filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }.toList()
+        assertTrue(labels.contains("Changes take effect when you sign in."))
+        assertTrue(labels.contains("Daily steps"))
+        assertTrue(labels.contains("Garmin activities"))
+        assertTrue(labels.contains("Automatic sync"))
+        assertFalse(labels.contains("Allowed"))
+        assertTrue(labels.indexOf("Disconnect account") > labels.indexOf("About Nutrition"))
+        activity.findViewById<MaterialButton>(R.id.btn_privacy).performClick()
+        val privacy = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+        assertEquals(activity.getString(R.string.privacy_message), privacy.findViewById<TextView>(android.R.id.message).text)
+        privacy.dismiss()
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun `partial activity access keeps request available and background is independent`() {
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val activity = controller.get()
+        fun status(id: Int) = activity.findViewById<TextView>(id).text.toString()
+        val read = activity.findViewById<MaterialButton>(R.id.btn_steps_permission)
+        val background = activity.findViewById<MaterialButton>(R.id.btn_background_permission)
+        activity.renderPermissions(true, false, setOf(
+            HealthConnectDataSource.READ_STEPS, HealthConnectDataSource.ACTIVITY_READ_PERMISSIONS.first(),
+        ))
+        assertEquals("Allowed", status(R.id.settings_steps_status))
+        assertEquals("Not allowed", status(R.id.settings_activities_status))
+        assertEquals("Unavailable", status(R.id.settings_auto_status))
+        assertTrue(read.isShown && read.isEnabled)
+        assertFalse(background.isShown)
+        val all = HealthConnectDataSource.REQUIRED_READ_PERMISSIONS
+        activity.renderPermissions(true, true, all)
+        assertEquals("Allowed", status(R.id.settings_activities_status))
+        assertFalse(read.isShown)
+        assertTrue(background.isShown && background.isEnabled)
+        activity.renderPermissions(true, true, all + HealthConnectDataSource.READ_IN_BACKGROUND)
+        assertEquals("Allowed", status(R.id.settings_auto_status))
+        assertFalse(background.isShown)
+        assertTrue(activity.findViewById<MaterialButton>(R.id.btn_health_settings).isShown)
+        controller.pause().stop().destroy()
+    }
+
     @Test fun `connected status and sign in again restore from encrypted credentials after recreation`() {
         // Expired access tokens remain connected when a renewal credential is stored.
         store.save(Pairing("https://example.com", "test-access", refreshToken = "test-renewal", accessExpiresAt = 1))
@@ -57,7 +104,7 @@ class SettingsAccountStateTest {
             awaitAccountStatus(activity, "Connected")
             val status = activity.findViewById<TextView>(R.id.text_account_status)
             assertEquals("Connected", status.text.toString())
-            assertEquals(activity.getColor(R.color.account_connected), status.currentTextColor)
+            assertEquals(activity.getColor(R.color.dash_green), status.currentTextColor)
             assertEquals("Nutrition account connected", status.contentDescription)
             assertEquals("Sign in again", activity.findViewById<MaterialButton>(R.id.btn_pair).text.toString())
             assertTrue(activity.findViewById<MaterialButton>(R.id.btn_unpair).isEnabled)

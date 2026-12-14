@@ -1,6 +1,7 @@
 package com.nutrition.healthsync.sync
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.nutrition.healthsync.BuildConfig
 import com.nutrition.healthsync.auth.BrowserSignIn
 import com.nutrition.healthsync.auth.TokenRenewal
@@ -25,7 +26,10 @@ import com.nutrition.healthsync.storage.SyncReceipt
 import com.nutrition.healthsync.storage.SyncReceiptRecord
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 
 internal fun buildSyncReceipt(
     sent: List<StepUploadRecord>,
@@ -94,6 +98,7 @@ class SyncCoordinator(context: Context) {
             pending.baseUrl, tokens.accessToken, refreshToken = tokens.refreshToken,
             accessExpiresAt = Instant.now().epochSecond + tokens.expiresIn,
         ))
+        statusStore.edit { clear() }
         pairingStore.savePending(null)
         true
     }
@@ -236,6 +241,16 @@ class SyncCoordinator(context: Context) {
         val observedAt = status[KEY_LAST_SYNC] as? String ?: return null
         return CompletedSync(observedAt, status[KEY_NO_UPLOAD] == true)
     }
+
+    // A check that sends nothing updates the attempt, not the last encrypted receipt.
+    fun completionUpdates(): Flow<CompletedSync?> = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == KEY_LAST_SYNC) trySend(lastSync())
+        }
+        statusStore.registerOnSharedPreferenceChangeListener(listener)
+        trySend(lastSync())
+        awaitClose { statusStore.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.conflate()
 
     fun receiptUpdates(): Flow<SyncReceipt?> = pairingStore.receiptUpdates()
 

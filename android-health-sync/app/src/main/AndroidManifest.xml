@@ -32,6 +32,10 @@
         </activity>
 
         <activity
+            android:name=".UploadActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".SettingsActivity"
             android:launchMode="singleTask"
             android:exported="true">

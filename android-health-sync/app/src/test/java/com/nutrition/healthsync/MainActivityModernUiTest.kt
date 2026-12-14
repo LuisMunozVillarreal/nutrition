@@ -202,13 +202,21 @@ class MainActivityModernUiTest {
     }
 
     @Test
-    fun `primary text is concise and sync is disabled until setup is complete`() {
+    fun `primary action opens setup instead of a disabled sync button`() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         val status = activity.findViewById<TextView>(R.id.text_status)
         val sync = activity.findViewById<MaterialButton>(R.id.btn_sync)
 
         assertTrue(status.text.length < 120)
-        assertFalse(sync.isEnabled)
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (!sync.isEnabled && System.nanoTime() < deadline) {
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertTrue(sync.isEnabled)
+        assertEquals("Set up sync", sync.text)
+        sync.performClick()
+        assertEquals(SettingsActivity::class.java.name, shadowOf(activity).nextStartedActivity.component?.className)
         assertEquals(View.GONE, activity.findViewById<View>(R.id.progress_sync).visibility)
     }
 

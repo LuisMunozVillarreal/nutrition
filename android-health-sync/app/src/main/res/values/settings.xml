@@ -1,0 +1,105 @@
+<resources>
+    <string name="settings_apply">Changes take effect when you sign in.</string>
+    <string name="settings_health">Health Connect</string>
+    <string name="settings_steps">Daily steps</string>
+    <string name="settings_activities">Garmin activities</string>
+    <string name="settings_metrics">Exercise, active calories, distance</string>
+    <string name="settings_auto">Automatic sync</string>
+    <string name="settings_background">Background access</string>
+    <string name="settings_allowed">Allowed</string>
+    <string name="settings_denied">Not allowed</string>
+
+    <style name="SettingsTitle" parent="TextAppearance.Material3.TitleLarge">
+        <item name="android:textSize">23sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/dash_text</item>
+    </style>
+    <style name="SettingsPanel">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:paddingHorizontal">16dp</item>
+        <item name="android:background">@drawable/dash_panel</item>
+    </style>
+    <style name="SettingsRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:paddingVertical">14dp</item>
+        <item name="android:baselineAligned">false</item>
+    </style>
+    <style name="SettingsTile">
+        <item name="android:layout_width">39dp</item>
+        <item name="android:layout_height">39dp</item>
+        <item name="android:layout_marginEnd">12dp</item>
+        <item name="android:background">@drawable/dash_tile</item>
+        <item name="android:importantForAccessibility">no</item>
+        <item name="android:padding">8dp</item>
+    </style>
+    <style name="SettingsLabel">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/dash_text</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="SettingsDetail">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/dash_muted</item>
+    </style>
+    <style name="SettingsStatus" parent="SettingsDetail">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:maxWidth">108dp</item>
+        <item name="android:gravity">end</item>
+        <item name="android:layout_marginStart">10dp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:text">@string/status_checking</item>
+        <item name="android:accessibilityLiveRegion">polite</item>
+    </style>
+    <style name="SettingsField" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="boxBackgroundMode">none</item>
+        <item name="expandedHintEnabled">false</item>
+        <item name="android:textColorHint">@color/dash_text</item>
+        <item name="hintTextAppearance">@style/TextAppearance.Material3.BodyMedium</item>
+        <item name="helperTextTextColor">@color/dash_muted</item>
+    </style>
+    <style name="SettingsInput" parent="Widget.Material3.TextInputEditText.OutlinedBox">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/settings_field</item>
+        <item name="android:importantForAutofill">no</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingHorizontal">14dp</item>
+        <item name="android:paddingTop">20dp</item>
+        <item name="android:paddingBottom">12dp</item>
+        <item name="android:minHeight">58dp</item>
+        <item name="android:textColor">@color/dash_text</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+    <style name="SettingsDivider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">1dp</item>
+        <item name="android:background">@color/dash_border</item>
+    </style>
+    <style name="SettingsAction" parent="Widget.Material3.Button.TextButton">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">53dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:textAlignment">viewStart</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:textColor">@color/settings_action</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="icon">@drawable/ic_right</item>
+        <item name="iconGravity">end</item>
+        <item name="iconTint">@color/settings_action</item>
+        <item name="iconSize">20dp</item>
+    </style>
+</resources>
