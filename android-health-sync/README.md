@@ -59,6 +59,12 @@ La aplicación importa únicamente sesiones cuyo origen es el paquete oficial de
 
 Si los pasos no aparecen, actualiza Samsung Health y Health Connect, vuelve a comprobar los permisos y espera a que Samsung Health publique sus datos en Health Connect. Esta app no accede directamente al SDK privado de Samsung Health: Samsung Health es la fuente y Health Connect es la capa interoperable.
 
+## Sync dashboard
+
+Use **Set up sync** or open the gear to sign in and choose Health Connect permissions. **Sync now** works with steps, Garmin activities, or both. Automatic sync also requires background access. The app follows the system light or dark theme.
+
+**Last upload** shows what Nutrition acknowledged. A later check that sends nothing leaves this receipt intact. Open **View upload details** for the dated timeline. The skipped filter isolates step days with a reported reason or an unknown outcome. Garmin reports a skipped count, not which sessions were skipped. A partial upload shows how many activities were acknowledged before the interruption.
+
 ## Browser sign-in
 
 Enter the HTTPS server address and device name in Settings, then select **Sign in with Nutrition**. The server address must not contain `/api`, paths, a query, a fragment, or credentials. Reserved example: `https://example.com`.

@@ -1,0 +1,7 @@
+<resources>
+    <string name="upload_title">Last upload</string>
+    <string name="upload_back">Back</string>
+    <string name="upload_empty">No health data uploads acknowledged yet</string>
+    <string name="upload_all">All records</string>
+    <string name="upload_skipped">Skipped (%1$d)</string>
+</resources>
