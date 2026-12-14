@@ -12,7 +12,8 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Self
 
 from django.conf import settings
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, connections, models, router, transaction
+from django.db.models.functions import Now
 from django.utils import timezone
 
 from apps.libs.basemodel import BaseModel
@@ -143,18 +144,70 @@ class HealthSyncDevice(BaseModel):
         return raw_token, device
 
     @classmethod
+    def _authorized(cls) -> models.QuerySet[Self]:
+        """Select credentials currently valid for either pairing flow."""
+        now = timezone.now()
+        return cls.objects.filter(
+            user__is_active=True, revoked_at=None, expires_at__gt=now
+        ).exclude(auth_grant__access_expires_at__lte=now)
+
+    def admit_upload(
+        self, kind: str, version: str | None, build: int | None
+    ) -> bool:
+        """Insert one receipt only if this bearer still authorizes its owner."""
+        using = router.db_for_write(HealthSyncUploadReceipt, instance=self)
+        db = connections[using]
+        authorized = (
+            self._authorized()
+            .filter(
+                pk=self.pk, user_id=self.user_id, token_hash=self.token_hash
+            )
+            .values_list(
+                "pk",
+                Now(),
+                models.Value(kind),
+                models.Value(version, output_field=models.CharField()),
+                models.Value(build, output_field=models.IntegerField()),
+            )
+        )
+        select, params = authorized.query.get_compiler(using=using).as_sql()
+        # If a PostgreSQL DELETE is in flight, skip the removed device rather
+        # than inserting a receipt whose deferred FK check would fail. Never
+        # lock the joined owner or grant. SQLite starts directly as a writer.
+        device_lock = {
+            "postgresql": " FOR KEY SHARE OF health_sync_healthsyncdevice"
+        }
+        insert = (
+            "INSERT INTO health_sync_healthsyncuploadreceipt "
+            "(device_id, received_at, kind, client_version, client_build) "
+        )
+        with transaction.atomic(using=using), db.cursor() as cursor:
+            cursor.execute(
+                insert + select + device_lock.get(db.vendor, ""), params
+            )
+            if cursor.rowcount != 1:
+                return False
+            # The insert may have waited for the device lock past expiry.
+            if (
+                not self._authorized()
+                .using(using)
+                .filter(
+                    pk=self.pk,
+                    user_id=self.user_id,
+                    token_hash=self.token_hash,
+                )
+                .exists()
+            ):
+                transaction.set_rollback(True, using=using)
+                return False
+            return True
+
+    @classmethod
     def authenticate(cls, raw_token: str) -> "HealthSyncDevice | None":
         """Resolve an active device credential using constant-time comparison."""
         if not raw_token.startswith(TOKEN_PREFIX):
             return None
-        devices = list(
-            cls.objects.filter(
-                token_prefix=raw_token[:12],
-                user__is_active=True,
-                revoked_at=None,
-                expires_at__gt=timezone.now(),
-            ).exclude(auth_grant__access_expires_at__lte=timezone.now())
-        )
+        devices = list(cls._authorized().filter(token_prefix=raw_token[:12]))
         peppers = [
             str(settings.HEALTH_SYNC_TOKEN_PEPPER),
             *[
@@ -162,7 +215,7 @@ class HealthSyncDevice(BaseModel):
                 for value in settings.HEALTH_SYNC_TOKEN_PEPPER_FALLBACKS
             ],
         ]
-        matched: Self | None = None
+        matched: HealthSyncDevice | None = None
         for pepper in peppers:
             candidate = _token_digest(raw_token, pepper)
             for device in devices:
@@ -189,15 +242,35 @@ class HealthSyncDevice(BaseModel):
         device.updated_at = now
         return device
 
-    def mark_sync_success(self) -> None:
+    def mark_sync_success(self) -> bool:
         """Record a validated upload that processed at least one owned day."""
-        self.last_success_at = timezone.now()
-        self.save(update_fields=["last_success_at", "updated_at"])
+        now = timezone.now()
+        return bool(
+            type(self)
+            .objects.filter(pk=self.pk)
+            .update(last_success_at=now, updated_at=now)
+        )
 
     def revoke(self) -> None:
         """Revoke this device credential."""
         self.revoked_at = timezone.now()
         self.save(update_fields=["revoked_at", "updated_at"])
+
+
+class HealthSyncUploadReceipt(models.Model):
+    """Store request metadata, never a copy of the uploaded health records."""
+
+    # PostgreSQL also cascades at device DELETE (migration 0012) for receipts
+    # committed after collection. Keep ORM cleanup on both backends.
+    device = models.ForeignKey(
+        HealthSyncDevice,
+        on_delete=models.CASCADE,
+        related_name="upload_receipts",
+    )
+    received_at = models.DateTimeField(auto_now_add=True)
+    kind = models.CharField(max_length=10)
+    client_version = models.CharField(max_length=64, null=True)
+    client_build = models.PositiveIntegerField(null=True)
 
 
 class HealthSyncAuthorization(BaseModel):
@@ -296,4 +369,49 @@ class StepSyncWatermark(BaseModel):
                 fields=["user", "date"],
                 name="unique_step_sync_watermark_per_user_date",
             )
+        ]
+
+
+class ActivityImport(BaseModel):
+    """Provenance and freshness metadata for an imported exercise activity."""
+
+    SOURCE_GARMIN_HEALTH_CONNECT = "garmin_health_connect"
+
+    exercise = models.OneToOneField(
+        "exercises.Exercise",
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="activity_import",
+    )
+    user = models.ForeignKey(
+        "users.User",
+        on_delete=models.CASCADE,
+        related_name="activity_imports",
+    )
+    device = models.ForeignKey(
+        HealthSyncDevice,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="activity_imports",
+    )
+    source = models.CharField(
+        max_length=32, default=SOURCE_GARMIN_HEALTH_CONNECT
+    )
+    source_record_id = models.CharField(max_length=255)
+    source_modified_at = models.DateTimeField()
+    observed_at = models.DateTimeField(null=True)
+    start_time = models.DateTimeField(null=True)
+    end_time = models.DateTimeField(null=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "source", "source_record_id"],
+                name="unique_activity_import_per_user_source_record",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["user", "source_modified_at"]),
+            models.Index(fields=["source", "is_active"]),
         ]

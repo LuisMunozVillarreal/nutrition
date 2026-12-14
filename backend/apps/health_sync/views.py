@@ -9,11 +9,12 @@ import hashlib
 import hmac
 import ipaddress
 import json
+from collections.abc import Callable
 from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
@@ -23,7 +24,13 @@ from apps.health_sync.models import (
     HealthSyncDevice,
     HealthSyncPairingCode,
 )
-from apps.health_sync.services import parse_records, sync_records
+from apps.health_sync.services import (
+    parse_activity_records,
+    parse_records,
+    sync_activity_records,
+    sync_records,
+)
+from apps.users.models import User
 
 MAX_JSON_BODY_BYTES = 64 * 1024
 PAIRING_ATTEMPTS_PER_IP = 20
@@ -33,6 +40,10 @@ PAIRING_GLOBAL_WINDOW_SECONDS = 60
 UPLOAD_ATTEMPTS_PER_IP = 120
 UPLOAD_ATTEMPTS_GLOBAL = 2_000
 UPLOAD_WINDOW_SECONDS = 60
+INVALID_VERSION = (
+    "client_version must be nonblank and printable (max 64 characters)"
+)
+INVALID_BUILD = "client_build must be an integer between 1 and 2147483647"
 
 
 def _increment_rate_limit(key: str, limit: int, timeout: int) -> bool:
@@ -160,6 +171,8 @@ def _validation_error_response(exc: ValueError) -> JsonResponse:
         "Pairing code is invalid or expired",
         "device_name must contain 1 to 120 characters",
         "Too many active health-sync devices",
+        INVALID_VERSION,
+        INVALID_BUILD,
         "records must be a list",
         "records must contain at most 31 items",
         "each record must be an object",
@@ -171,6 +184,22 @@ def _validation_error_response(exc: ValueError) -> JsonResponse:
         "steps must be between 0 and 1000000",
         "observed_at must be an ISO-8601 timestamp with timezone",
         "observed_at cannot be in the future",
+        "records must contain at most 100 items",
+        "source_record_id must be a string of 1 to 255 characters",
+        "records must contain unique source_record_id values",
+        "source_modified_at must be an ISO-8601 timestamp with timezone",
+        "source_modified_at cannot be in the future",
+        "start_time must be an ISO-8601 timestamp with timezone",
+        "end_time must be an ISO-8601 timestamp with timezone",
+        "start_time must be before end_time",
+        "duration must not exceed 24 hours",
+        "activity cannot be in the future",
+        "type must be one of: walk, run, cycle, gym",
+        "active_kcals must be an integer",
+        "active_kcals must be between 0 and 100000",
+        "distance_km must be a finite number",
+        "distance_km must be greater than or equal to 0",
+        "distance_km must be less than or equal to 99999999.99",
     ):
         if str(exc) == message:
             return JsonResponse({"error": message}, status=400)
@@ -233,10 +262,33 @@ def pair_device(request: HttpRequest) -> JsonResponse:
     )
 
 
-@csrf_exempt
-@require_POST
-def upload_steps(request: HttpRequest) -> JsonResponse:
-    """Validate and import a bounded batch of daily Health Connect totals."""
+def _client_metadata(payload: dict[str, Any]) -> tuple[str | None, int | None]:
+    """Validate each reported field independently; omission means unknown."""
+    version = payload.get("client_version")
+    if "client_version" in payload and (
+        not isinstance(version, str)
+        or len(version) > 64
+        or not version.strip()
+        or not version.isprintable()
+    ):
+        raise ValueError(INVALID_VERSION)
+    build = payload.get("client_build")
+    if "client_build" in payload and (
+        isinstance(build, bool)
+        or not isinstance(build, int)
+        or not 1 <= build <= 2147483647
+    ):
+        raise ValueError(INVALID_BUILD)
+    return version, build
+
+
+def _upload[Record](
+    request: HttpRequest,
+    kind: str,
+    parse: Callable[[Any], list[Record]],
+    sync: Callable[[HealthSyncDevice, list[Record]], dict[str, Any]],
+) -> JsonResponse:
+    """Authenticate a batch and record one receipt per accepted request."""
     if _upload_ip_rate_limited(request):
         response = JsonResponse(
             {"error": "Too many upload attempts"}, status=429
@@ -253,11 +305,50 @@ def upload_steps(request: HttpRequest) -> JsonResponse:
         response["Retry-After"] = str(UPLOAD_WINDOW_SECONDS)
         return response
     try:
-        records = parse_records(_json_body(request))
+        payload = _json_body(request)
+        records = parse(payload)
+        version, build = _client_metadata(payload)
     except ValueError as exc:
         return _validation_error_response(exc)
-    result = sync_records(device, records)
+    if not device.admit_upload(kind, version, build):
+        return JsonResponse({"error": "Authentication required"}, status=401)
+    return _import_records(device, records, sync)
+
+
+def _import_records[Record](
+    device: HealthSyncDevice,
+    records: list[Record],
+    sync: Callable[[HealthSyncDevice, list[Record]], dict[str, Any]],
+) -> JsonResponse:
+    """Import outside the admission transaction so each record commits independently."""
+    try:
+        result = sync(device, records)
+    except (IntegrityError, User.DoesNotExist):
+        # A device/owner deletion can win before a record commits its FK.
+        # Do not translate unrelated import failures into authentication errors.
+        if HealthSyncDevice.objects.filter(pk=device.pk).exists():
+            raise
+        return JsonResponse({"error": "Authentication required"}, status=401)
     summary = result["summary"]
     if summary["created"] + summary["updated"] + summary["unchanged"] > 0:
-        device.mark_sync_success()
+        if not device.mark_sync_success():
+            return JsonResponse(
+                {"error": "Authentication required"}, status=401
+            )
     return JsonResponse(result)
+
+
+@csrf_exempt
+@require_POST
+def upload_steps(request: HttpRequest) -> JsonResponse:
+    """Validate and import a bounded batch of daily Health Connect totals."""
+    return _upload(request, "steps", parse_records, sync_records)
+
+
+@csrf_exempt
+@require_POST
+def upload_activities(request: HttpRequest) -> JsonResponse:
+    """Validate and import a bounded batch of Garmin activity records."""
+    return _upload(
+        request, "activities", parse_activity_records, sync_activity_records
+    )

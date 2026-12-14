@@ -1,5 +1,6 @@
 package com.nutrition.healthsync.network
 
+import com.nutrition.healthsync.BuildConfig
 import com.nutrition.healthsync.storage.Pairing
 import com.nutrition.healthsync.storage.SyncReceipt
 import com.nutrition.healthsync.storage.SyncReceiptRecord
@@ -21,6 +22,14 @@ class HealthSyncJsonTest {
     }
 
     @Test
+    fun `legacy empty steps receipt retains its acknowledgement`() {
+        val receipt = HealthSyncJson.codec.decodeFromString<SyncReceipt>(
+            """{"syncedAt":"2026-09-05T12:00:00Z","records":[],"processed":0,"skipped":0}""",
+        )
+        assertEquals(true, receipt.stepsAcknowledged)
+    }
+
+    @Test
     fun `receipt migration keeps pairing from the first version 1_4 build`() {
         val pairing = HealthSyncJson.codec.decodeFromString<Pairing>(
             """{"baseUrl":"https://example.com","token":"scoped-token","lastReceipt":{"syncedAt":"2026-09-05T12:00:00Z","records":[{"date":"2026-09-05","steps":1234,"observed_at":"2026-09-05T11:59:00Z"}],"processed":1,"skipped":0}}""",
@@ -28,6 +37,7 @@ class HealthSyncJsonTest {
 
         assertEquals("2026-09-05T12:00:00Z", pairing.lastReceipt?.acknowledgedAt)
         assertEquals("unknown", pairing.lastReceipt?.records?.single()?.status)
+        assertEquals(true, pairing.lastReceipt?.stepsAcknowledged)
     }
 
     @Test
@@ -57,7 +67,7 @@ class HealthSyncJsonTest {
         )
 
         assertEquals(
-            "{\"records\":[{\"date\":\"2026-07-30\",\"steps\":8765,\"observed_at\":\"2026-07-31T08:15:30Z\"}]}",
+            """{"records":[{"date":"2026-07-30","steps":8765,"observed_at":"2026-07-31T08:15:30Z"}],"client_version":"${BuildConfig.VERSION_NAME}","client_build":${BuildConfig.VERSION_CODE}}""",
             json,
         )
     }

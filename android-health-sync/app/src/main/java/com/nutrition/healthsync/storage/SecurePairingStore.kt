@@ -31,6 +31,20 @@ data class SyncReceipt(
     val records: List<SyncReceiptRecord>,
     val processed: Int,
     val skipped: Int,
+    val activities: List<ActivityReceiptRecord> = emptyList(),
+    val plannedActivities: Int = 0,
+    val skippedActivities: Int = 0,
+    // Receipts without this field predate explicit tracking; preserve their display.
+    val stepsAcknowledged: Boolean = records.isNotEmpty() || activities.isEmpty(),
+)
+
+@Serializable
+data class ActivityReceiptRecord(
+    val type: String,
+    val startTime: String,
+    val endTime: String,
+    val activeKcals: Int,
+    val distanceKm: Double?,
 )
 
 @Serializable

@@ -17,13 +17,16 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
 import com.nutrition.healthsync.health.HealthConnectDataSource
+import com.nutrition.healthsync.health.HealthReadPermissions
 import com.nutrition.healthsync.sync.PeriodicSyncScheduler
 import com.nutrition.healthsync.sync.SyncCoordinator
 import com.nutrition.healthsync.storage.SyncReceipt
 import com.nutrition.healthsync.storage.SyncReceiptRecord
 import java.text.NumberFormat
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -79,27 +82,65 @@ fun formatSkippedSummary(records: List<SyncReceiptRecord>): String? {
     return lines.joinToString("\n")
 }
 
+private data class ReceiptRow(val date: LocalDate?, val start: Instant?, val text: String)
+
 fun formatSyncReceipt(receipt: SyncReceipt, zoneId: ZoneId, locale: Locale): String {
-    if (receipt.records.isEmpty()) return "No daily step totals were sent"
-    val dateFormatter = DateTimeFormatter.ofPattern("d MMM uuuu", locale)
-    val numberFormatter = NumberFormat.getIntegerInstance(locale)
-    val rows = receipt.records.sortedByDescending { it.date }.joinToString("\n") { record ->
-        val date = runCatching { LocalDate.parse(record.date).format(dateFormatter) }
-            .getOrDefault(record.date)
-        val status = formatRecordStatus(record.status, record.reason)
-        "$date · ${numberFormatter.format(record.steps)} steps · $status"
+    val sections = mutableListOf<String>()
+    val rows = mutableListOf<ReceiptRow>()
+    if (receipt.stepsAcknowledged) {
+        sections += formatStepSummary(receipt)
+        formatSkippedSummary(receipt.records)?.let { sections += it }
+        val dates = DateTimeFormatter.ofPattern("d MMM uuuu", locale)
+        val numbers = NumberFormat.getIntegerInstance(locale)
+        for (record in receipt.records) {
+            val date = runCatching { LocalDate.parse(record.date) }.getOrNull()
+            val label = date?.format(dates) ?: record.date
+            val status = formatRecordStatus(record.status, record.reason)
+            rows += ReceiptRow(date, null, "$label · ${numbers.format(record.steps)} steps · $status")
+        }
     }
-    val summary = buildString {
+    if (receipt.plannedActivities > 0) {
+        sections += buildString {
+            append("Garmin activities: ${receipt.activities.size} of ${receipt.plannedActivities} acknowledged")
+            if (receipt.skippedActivities > 0) append(" · ${receipt.skippedActivities} skipped")
+        }
+        val dateTime = DateTimeFormatter.ofPattern("d MMM uuuu, HH:mm XXX", locale)
+        val numbers = NumberFormat.getNumberInstance(locale)
+        for (activity in receipt.activities) {
+            val start = OffsetDateTime.parse(activity.startTime)
+            val seconds = Duration.between(start, OffsetDateTime.parse(activity.endTime)).seconds
+            val duration = if (seconds < 60) "$seconds sec" else "${seconds / 60} min"
+            val type = when (activity.type) {
+                "cycle" -> "Cycling"
+                "run" -> "Running"
+                "walk" -> "Walking"
+                "gym" -> "Gym"
+                else -> activity.type
+            }
+            val text = listOfNotNull(
+                type, start.format(dateTime), duration, "${activity.activeKcals} active kcal",
+                activity.distanceKm?.let { "${numbers.format(it)} km" },
+            ).joinToString(" · ")
+            rows += ReceiptRow(start.toLocalDate(), start.toInstant(), text)
+        }
+    }
+    // A daily total has no start instant, so it follows that date's workouts.
+    rows.sortedWith(compareByDescending<ReceiptRow> { it.date }.thenByDescending { it.start })
+        .mapTo(sections) { it.text }
+    formatLastSync(receipt.acknowledgedAt, zoneId, locale)?.let { sections += "Acknowledged $it" }
+    return sections.joinToString("\n")
+}
+
+private fun formatStepSummary(receipt: SyncReceipt): String {
+    if (receipt.records.isEmpty()) return "No daily step totals were sent"
+    return buildString {
         val acceptedUnit = if (receipt.processed == 1) "day" else "days"
         append("${receipt.processed} $acceptedUnit accepted")
         if (receipt.skipped > 0) {
             val skippedUnit = if (receipt.skipped == 1) "day" else "days"
             append(" · ${receipt.skipped} $skippedUnit skipped")
         }
-        formatLastSync(receipt.acknowledgedAt, zoneId, locale)?.let { append(" · $it") }
     }
-    val skipDetails = formatSkippedSummary(receipt.records)
-    return listOfNotNull(summary, skipDetails, rows).joinToString("\n")
 }
 
 class MainActivity : ComponentActivity() {
@@ -163,7 +204,7 @@ class MainActivity : ComponentActivity() {
             val available = health.availability() == HealthConnectClient.SDK_AVAILABLE
             val permissions = if (available) health.grantedPermissions() else emptySet()
             val paired = coordinator.pairing() != null
-            val hasSteps = HealthConnectDataSource.READ_STEPS in permissions
+            val hasSteps = HealthReadPermissions.canSyncAnything(permissions)
             val hasBackground = HealthConnectDataSource.READ_IN_BACKGROUND in permissions
 
             syncButton.isEnabled = !busy && available && hasSteps && paired
@@ -185,8 +226,10 @@ class MainActivity : ComponentActivity() {
             backgroundStateText.setText(
                 if (hasBackground) R.string.background_enabled else R.string.background_disabled,
             )
-            lastSyncText.text = coordinator.lastSync()?.let { raw ->
-                formatLastSync(raw, ZoneId.systemDefault(), Locale.ENGLISH)
+            lastSyncText.text = coordinator.lastSync()?.let { attempt ->
+                formatLastSync(attempt.observedAt, ZoneId.systemDefault(), Locale.ENGLISH)?.let { time ->
+                    if (attempt.noUpload) getString(R.string.last_sync_no_upload, time) else time
+                }
             } ?: getString(R.string.last_sync_never)
 
             PeriodicSyncScheduler.reconcile(this@MainActivity)

@@ -1,5 +1,6 @@
 package com.nutrition.healthsync.network
 
+import com.nutrition.healthsync.BuildConfig
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -38,7 +39,11 @@ class TokenResponse(
 }
 
 @Serializable
-data class StepsUploadRequest(val records: List<StepUploadRecord>)
+data class StepsUploadRequest(
+    val records: List<StepUploadRecord>,
+    @SerialName("client_version") val clientVersion: String = BuildConfig.VERSION_NAME,
+    @SerialName("client_build") val clientBuild: Int = BuildConfig.VERSION_CODE,
+)
 
 @Serializable
 data class StepsUploadResponse(
@@ -69,4 +74,26 @@ data class StepUploadRecord(
     val date: String,
     val steps: Long,
     @SerialName("observed_at") val observedAt: String,
+)
+
+@Serializable
+data class ActivitiesUploadRequest(
+    val records: List<ActivityUploadRecord>,
+    @SerialName("client_version") val clientVersion: String = BuildConfig.VERSION_NAME,
+    @SerialName("client_build") val clientBuild: Int = BuildConfig.VERSION_CODE,
+)
+
+@Serializable
+data class ActivitiesUploadResponse(val summary: StepsUploadSummary)
+
+@Serializable
+data class ActivityUploadRecord(
+    @SerialName("source_record_id") val sourceRecordId: String,
+    @SerialName("source_modified_at") val sourceModifiedAt: String,
+    @SerialName("start_time") val startTime: String,
+    @SerialName("end_time") val endTime: String,
+    val type: String,
+    @SerialName("active_kcals") val activeKcals: Int,
+    @SerialName("distance_km") val distanceKm: Double?,
+    @SerialName("observed_at") val observedAt: String? = null,
 )
