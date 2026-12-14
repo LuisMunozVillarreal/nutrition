@@ -34,6 +34,12 @@ const LOOKUP_QUERY = gql`
   }
 `
 
+const FOOD_SEARCH_QUERY = gql`
+  query SearchFoodProducts {
+    foodProducts { id name brand size sizeUnit }
+  }
+`
+
 const MOST_USED_QUERY = gql`
   query MostUsedFoods {
     mostUsedFoods {
@@ -112,6 +118,44 @@ const REQUIRED_NUTRIENTS: Array<
   'energyKcal' | 'proteinG' | 'fatG' | 'carbsG'
 > = ['energyKcal', 'proteinG', 'fatG', 'carbsG']
 
+function FoodResults({ query, onSelect }: {
+  query: string
+  onSelect: (id: string) => void
+}) {
+  const [products, setProducts] = useState<LocalProduct[] | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    graphqlRequest<{ foodProducts: LocalProduct[] }>(FOOD_SEARCH_QUERY)
+      .then(({ foodProducts }) => setProducts(foodProducts))
+      .catch(() => setFailed(true))
+  }, [])
+
+  if (failed) return <p role="alert">Could not load foods. Clear the search to try again.</p>
+  if (!products) return <p role="status">Loading foods...</p>
+  const matches = products.filter((product) =>
+    `${product.brand ?? ''} ${product.name}`.toLowerCase().includes(query),
+  )
+  if (!matches.length) return <p role="status">No matching foods.</p>
+
+  return (
+    <ul className="max-h-64 overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--surface)]">
+      {matches.map((product) => (
+        <li key={product.id}>
+          <button
+            type="button"
+            onClick={() => onSelect(product.id)}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-[var(--soft)] focus-visible:bg-[var(--soft)]"
+          >
+            <span className="font-medium">{product.brand} {product.name}</span>
+            <span className="shrink-0 text-sm text-[var(--muted)]">{product.size} {product.sizeUnit}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, intakeDetails }: { intakeMode: boolean; productMode: boolean; intakeDayId: string | null; intakeDayDate: string | null; intakeDetails: string }) {
   const router = useRouter()
   const { data: session } = useSession()
@@ -125,6 +169,9 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
   const [frameCaptured, setFrameCaptured] = useState(false)
   const [cameraState, setCameraState] = useState<CameraState>('starting')
   const [manual, setManual] = useState(false)
+  const [foodSearch, setFoodSearch] = useState('')
+  const query = foodSearch.trim().toLowerCase()
+  const cameraPaused = manual || Boolean(query)
   const [barcodeInput, setBarcodeInput] = useState('')
   const [searching, setSearching] = useState(false)
   const [lookup, setLookup] = useState<{
@@ -164,6 +211,14 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     return () => { cancelled = true }
   }, [productMode])
 
+  const selectProduct = useCallback((id: string) => {
+    const params = new URLSearchParams(intakeDetails)
+    if (intakeDayId) params.set('dayId', intakeDayId)
+    else if (intakeDayDate !== null) params.set('dayDate', intakeDayDate)
+    params.set('productId', id)
+    navigate(`/intakes/new?${params.toString()}`)
+  }, [intakeDayId, intakeDayDate, intakeDetails, navigate])
+
   const searchBarcode = useCallback(async (barcode: string) => {
     if (leavingRef.current) return
     const generation = ++lookupGenerationRef.current
@@ -180,11 +235,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
           setLookup({ barcode, result })
           return
         }
-        const params = new URLSearchParams(intakeDetails)
-        if (intakeDayId) params.set('dayId', intakeDayId)
-        else if (intakeDayDate !== null) params.set('dayDate', intakeDayDate)
-        params.set('productId', result.product.id)
-        navigate(`/intakes/new?${params.toString()}`)
+        selectProduct(result.product.id)
         return
       }
       setLookup({ barcode, result })
@@ -197,14 +248,14 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     } finally {
       if (generation === lookupGenerationRef.current) setSearching(false)
     }
-  }, [intakeDayId, intakeDayDate, intakeDetails, navigate, productMode])
+  }, [selectProduct, productMode])
 
   useEffect(() => () => {
     lookupGenerationRef.current += 1
   }, [intakeDayId, intakeDayDate, intakeDetails])
 
   useEffect(() => {
-    if (manual) return
+    if (cameraPaused) return
     let cancelled = false
     let activeStream: MediaStream | null = null
     const scanController = new AbortController()
@@ -269,7 +320,19 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
         activeStreamRef.current = null
       }
     }
-  }, [manual, scanKey, searchBarcode])
+  }, [cameraPaused, scanKey, searchBarcode])
+
+  const changeFoodSearch = (value: string) => {
+    setFoodSearch(value)
+    if (!query && value.trim()) {
+      lookupGenerationRef.current += 1
+      setSearching(false)
+      setError(null)
+      setLookup(null)
+      setFrameCaptured(false)
+      setCameraState('starting')
+    }
+  }
 
   const handleManualSubmit = (event: FormEvent) => {
     event.preventDefault()
@@ -332,6 +395,29 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
     <div className="max-w-4xl">
       <h1 className="page-title mb-6">{intakeMode ? 'Log a meal' : 'Scan Barcode'}</h1>
 
+      {intakeMode && (
+        <div className="mb-6 space-y-2">
+          <label className="form-label" htmlFor="food-search">Search foods</label>
+          <input
+            id="food-search"
+            type="search"
+            autoFocus
+            className="form-input w-full"
+            placeholder="Food name or brand"
+            value={foodSearch}
+            onChange={(event) => changeFoodSearch(event.target.value)}
+          />
+          {query && (
+            <>
+              <FoodResults query={query} onSelect={selectProduct} />
+              <button type="button" className="btn btn-secondary" onClick={() => setFoodSearch('')}>
+                Clear search and return to barcode
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {!productMode && (
         <section aria-labelledby="most-used-heading" className="mb-6">
         <h2 id="most-used-heading" className="mb-3 text-lg font-semibold">
@@ -369,7 +455,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
         </section>
       )}
 
-      <section data-testid="scanner-panel">
+      <section data-testid="scanner-panel" hidden={Boolean(query)}>
         {error && (
           <p role="alert" className="mb-4 text-red-600">
             {error}

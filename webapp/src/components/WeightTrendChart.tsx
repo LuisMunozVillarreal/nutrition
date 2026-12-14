@@ -92,7 +92,7 @@ export default function WeightTrendChart({
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusSelection(null)
       }}
     >
-      <div className="relative h-44 w-full">
+      <div className="weight-plot relative h-44 w-full">
         <svg role="img" aria-label={label} viewBox={plot.viewBox} className="absolute inset-0 h-full w-full" preserveAspectRatio="none">
           <title>{label}</title>
           <path
@@ -146,7 +146,7 @@ export default function WeightTrendChart({
           </span>
         )}
       </div>
-      <div className="flex justify-between text-xs text-slate-400">
+      <div className="weight-dates flex justify-between text-xs text-slate-400">
         <span>{first.date}</span><span>{last.date}</span>
       </div>
     </div>

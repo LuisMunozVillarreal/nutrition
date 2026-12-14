@@ -99,19 +99,20 @@ function LoginForm() {
     }
 
     return (
-        <div className="flex min-h-screen flex-col items-center justify-center p-24">
+        <div className="login-page">
             <form
                 onSubmit={handleSubmit}
-                className="flex flex-col gap-4 bg-white p-8 rounded shadow text-black"
+                className="glass-card login-form"
             >
-                <h1 className="text-2xl font-bold">Login</h1>
+                <div className="wordmark">Nutrition</div>
+                <h1 className="page-title">Login</h1>
                 <input
                     type="email"
                     aria-label="Email"
                     placeholder="Email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="border p-2 rounded"
+                    className="form-input"
                     readOnly={isBusy}
                 />
                 <input
@@ -120,7 +121,7 @@ function LoginForm() {
                     placeholder="Password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="border p-2 rounded"
+                    className="form-input"
                     readOnly={isBusy}
                 />
                 {error && (
@@ -136,7 +137,7 @@ function LoginForm() {
                 {showRecovery && (
                     <p className="text-sm text-slate-600">
                         Taking longer than expected?{' '}
-                        <a href={recoveryHref} className="font-medium text-blue-700 underline">
+                        <a href={recoveryHref} className="font-medium text-primary underline">
                             Reload login page
                         </a>
                     </p>
@@ -146,7 +147,7 @@ function LoginForm() {
                     type="submit"
                     disabled={isBusy}
                     aria-busy={isBusy}
-                    className="flex items-center justify-center gap-2 rounded bg-blue-500 p-2 text-white disabled:cursor-not-allowed disabled:opacity-50"
+                    className="btn btn-primary disabled:cursor-not-allowed disabled:opacity-50"
                 >
                     {isBusy ? (
                         <>

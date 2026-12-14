@@ -1,0 +1,166 @@
+.today-page {
+  width: min(100%, 1136px);
+  margin: auto;
+  padding-bottom: 48px;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.today-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0 24px;
+  background: var(--background);
+}
+
+.today-header h1,
+.today-page h2,
+.today-balance strong {
+  font: 400 clamp(32px, 3.6vw, 50px)/1.08 var(--display);
+  letter-spacing: -0.03em;
+}
+
+.today-header h1 {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.today-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.today-actions a,
+.today-row a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  font-weight: 750;
+  color: var(--primary);
+  font-size: 14px;
+}
+
+.today-actions a {
+  min-height: 50px;
+  padding: 0 clamp(14px, 1.8vw, 28px);
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--background);
+  font-size: 16px;
+}
+
+.today-actions a:hover { background: var(--foreground); }
+.today-row a:hover { text-decoration: underline; }
+.today-page a { scroll-margin-block: 110px; }
+.today-page a:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+
+.today-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.47fr) minmax(0, 1fr);
+  gap: 3.5%;
+  align-items: start;
+}
+
+.today-page h2 { font-size: clamp(25px, 2.4vw, 30px); }
+.today-page p, .today-page dt { color: var(--muted); font-size: 15px; }
+
+.today-balance {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  min-height: 290px;
+  border-radius: 24px;
+  background: #133e32 url('/harvest.svg') right center / 45% auto no-repeat;
+  color: #fffef1;
+  padding: 32px 0 32px 5%;
+}
+
+.today-balance > * { width: 52%; }
+.today-balance h2 {
+  color: var(--lime);
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.today-balance strong {
+  font-size: clamp(30px, 8cqi, 52px);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.today-balance p { color: #e1eddf; }
+.today-track { height: 8px; background: #476b5e; border-radius: 8px; }
+.today-track > div { height: 100%; border-radius: inherit; background: var(--lime); }
+
+.today-diary { margin-top: 28px; }
+.today-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.today-row a { margin-left: auto; }
+.today-diary .today-row {
+  margin-top: 12px;
+  padding: 12px 0;
+  border-block: 1px solid var(--line);
+  color: var(--primary);
+}
+
+.today-diary p { color: var(--foreground); font-weight: 600; }
+.today-panel {
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  padding: clamp(18px, 2vw, 28px);
+  background: var(--surface);
+}
+
+.today-weight { display: block; margin: 8px 0; font-size: 34px; letter-spacing: -0.04em; }
+.today-trend p, .today-fat p { margin-top: 12px; }
+.today-trend .weight-plot { height: 118px; }
+.weight-plot path { stroke: var(--primary); stroke-width: 3; }
+.weight-plot span { background: var(--primary); scroll-margin-block: 120px; }
+.today-trend .weight-plot span:focus-visible { outline: 2px solid var(--foreground); outline-offset: 3px; }
+.today-trend .weight-dates { color: var(--muted); }
+
+.today-fat { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line); }
+.today-fat dl { display: grid; grid-template-columns: 1fr 1fr; margin-top: 14px; }
+.today-fat dl div + div { padding-left: 20px; border-left: 1px solid var(--line); }
+.today-fat dd { font-size: 24px; font-weight: 700; }
+
+@media (max-width: 1040px) {
+  .today-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .today-balance { min-height: 250px; }
+}
+
+@media (max-width: 768px) {
+  .today-page { padding-bottom: calc(102px + env(safe-area-inset-bottom, 0px)); }
+  .today-header { position: static; padding: 20px 0; }
+  .today-header h1 { font-size: 36px; }
+  .today-actions {
+    position: fixed;
+    z-index: 20;
+    bottom: 0;
+    inset-inline: 0;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+    padding: 12px 4% calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .today-actions a { padding: 0 4px; font-size: 15px; gap: 6px; }
+  .today-balance { min-height: 224px; gap: 10px; padding-block: 24px; }
+  .today-balance h2 { font-size: 11px; }
+  .today-balance p, .today-diary p { font-size: 14px; }
+  .today-diary { margin-top: 22px; }
+}

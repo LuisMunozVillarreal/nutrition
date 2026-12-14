@@ -62,8 +62,8 @@ export default function IntakesPage() {
   }, [])
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-4">Intakes</h1>
+    <div className="diary">
+      <h1 className="page-title mb-4">Food diary</h1>
       {error && <p role="alert">Unable to load intakes. Please try again.</p>}
       <DataTable
         columns={columns} data={rows} loading={loading}

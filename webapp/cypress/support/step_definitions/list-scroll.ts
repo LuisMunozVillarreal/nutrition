@@ -88,6 +88,17 @@ Then('a touch swipe should reveal the last column and return to the first', () =
   })
 })
 
+Then('all meal fields should fit with their labels', () => {
+  cy.get(table).find('td').should('have.length', 7).each(($cell) => {
+    const cell = $cell[0]
+    const rect = cell.getBoundingClientRect()
+    expect(rect.left).to.be.at.least(0)
+    expect(rect.right).to.be.at.most(cell.ownerDocument.documentElement.clientWidth)
+    expect(getComputedStyle(cell, '::before').content).to.equal(`"${cell.dataset.label}"`)
+  })
+  cy.get(table).find('th').first().click().find('svg').should('be.visible')
+})
+
 Then('the desktop list should show every column without scrolling', () => {
   cy.get('.sidebar').should('be.visible')
   cy.get('.mobile-header').should('not.be.visible')

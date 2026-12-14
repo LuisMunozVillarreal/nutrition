@@ -25,6 +25,7 @@ export const listLayoutFixtures: Record<string, object> = {
   cupboard: { cupboardItems: [{ id: '1', foodId: '1', foodLabel: food.name, purchasedAt: '2026-01-12', started: true, finished: false, consumedPerc: 25, consumedServings: 1, remainingServings: 3 }] },
   measurements: { measurements: [{ id: '1', createdAt: new Date().toISOString(), weight: 75, bodyFatPerc: 20, bmr: 1700 }] },
   goals: { fatPercGoals: [{ id: '1', createdAt: '2026-01-12T12:00:00Z', bodyFatPerc: 18 }] },
+  intakes: { weekPlans: [plan] },
   plans: { weekPlans: [plan] },
   days: { weekPlans: [plan] },
   exercises: { exercises: [{ id: '1', dayId: 1, type: 'running', time: '12:00:00', kcals: 300, duration: '00:30:00', distance: 5 }] },

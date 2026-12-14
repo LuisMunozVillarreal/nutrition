@@ -9,7 +9,7 @@ export default function HomeClient() {
 
     if (status === "loading") {
         return (
-            <main className="flex min-h-screen flex-col items-center justify-center p-24 bg-[#0f111a]">
+            <main className="flex min-h-screen flex-col items-center justify-center p-6">
                 <div className="text-center">
                     <p className="text-slate-400">Loading...</p>
                 </div>
@@ -19,13 +19,13 @@ export default function HomeClient() {
 
     if (!session) {
         return (
-            <main className="flex min-h-screen flex-col items-center justify-center p-24 bg-[#0f111a]">
+            <main className="flex min-h-screen flex-col items-center justify-center p-6">
                 <div className="text-center space-y-6">
-                    <h1 className="text-5xl font-black text-white tracking-tighter">
-                        <span className="text-gradient">Nutrition</span> App
+                    <h1 className="wordmark">
+                        Nutrition App
                     </h1>
                     <p className="text-slate-400">Please sign in to view your dashboard.</p>
-                    <Link href="/api/auth/signin" className="inline-block px-8 py-3 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-full transition-all shadow-[0_0_20px_rgba(139,92,246,0.5)]">
+                    <Link href="/api/auth/signin" className="btn btn-primary">
                         Get Started
                     </Link>
                 </div>

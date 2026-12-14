@@ -1,9 +1,16 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { DM_Sans, DM_Serif_Display, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import "./today.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const display = DM_Serif_Display({
+  variable: "--font-display",
+  weight: "400",
+  subsets: ["latin"],
+});
+
+const sans = DM_Sans({
+  variable: "--font-body",
   subsets: ["latin"],
 });
 
@@ -28,7 +35,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+        className={`${sans.variable} ${display.variable} ${geistMono.variable} antialiased`}
       >
         <Providers>
           <AppShell>{children}</AppShell>

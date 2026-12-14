@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320">
+  <defs>
+    <g id="leaf">
+      <path fill="currentColor" d="M0 0Q-41-5-32-23Q-72-53-40-53Q-59-83-22-80Q-2-123 13-86Q44-95 30-63Q65-66 34-31Q54-10 0 0"/>
+      <path stroke="#123e32" stroke-width="3" fill="none" d="M0 7L-4-78M-2-19L-27-38M-3-40L16-65"/>
+    </g>
+    <g id="tomato">
+      <circle r="27" fill="#ed5732"/><circle r="21" fill="#ff9670"/>
+      <path d="M0-18Q-7-7-16-6M16-6Q7-7 0-18M0 18Q-7 7-16 6M16 6Q7 7 0 18" fill="none" stroke="#ca361c" stroke-width="6"/>
+      <path d="M-9-9L-7-7M9-9L7-7M-9 9L-7 7M9 9L7 7" stroke="#ffe598" stroke-width="4" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <circle cx="161" cy="166" r="147" fill="#102c26"/>
+  <circle cx="156" cy="155" r="146" fill="#f8ebc9"/>
+  <circle cx="156" cy="155" r="127" fill="#d8c89e" stroke="#e7d8b5" stroke-width="7"/>
+  <use href="#leaf" transform="translate(125 138) rotate(-44)" color="#4c9260"/>
+  <use href="#leaf" transform="translate(156 136) rotate(-10)" color="#91b950"/>
+  <use href="#leaf" transform="translate(165 147) rotate(34)" color="#43804c"/>
+  <use href="#leaf" transform="translate(132 158) rotate(-81)" color="#a4cf69"/>
+  <use href="#leaf" transform="translate(174 150) rotate(117)" color="#93bf53"/>
+  <use href="#leaf" transform="translate(141 163) rotate(153)" color="#3c8759"/>
+  <use href="#leaf" transform="translate(139 168) rotate(193)" color="#abc367"/>
+  <g transform="rotate(31 200 145)">
+    <rect x="145" y="76" width="97" height="159" rx="32" fill="#ba572a"/>
+    <rect x="145" y="70" width="97" height="159" rx="32" fill="#ff895a"/>
+    <path stroke="#ffcc9d" stroke-width="6" d="M151 91q40 48 88 0m-94 27q42 49 97 0m-97 30q42 49 97 0m-97 30q42 49 97 0" fill="none"/>
+  </g>
+  <path fill="#214f38" d="M61 146Q95 97 151 128C178 150 143 172 134 194C88 294 2 220 61 146"/>
+  <path fill="#b6d659" d="M65 146Q99 101 145 128C170 149 139 166 128 194C89 281 13 211 65 146"/>
+  <circle cx="94" cy="183" r="37" fill="#e1ed8d"/><circle cx="94" cy="183" r="26" fill="#914424"/><circle cx="86" cy="176" r="15" fill="#bc6e35"/>
+  <use href="#tomato" transform="translate(99 91) rotate(-25)"/>
+  <use href="#tomato" transform="translate(215 230) rotate(37)"/>
+  <use href="#tomato" transform="translate(251 185) rotate(-12) scale(.86)"/>
+  <g fill="#fff5be"><circle cx="158" cy="84" r="4"/><circle cx="175" cy="64" r="3"/><circle cx="140" cy="73" r="3"/><circle cx="173" cy="120" r="4"/><circle cx="190" cy="122" r="3"/><circle cx="184" cy="111" r="3"/><circle cx="141" cy="234" r="4"/><circle cx="152" cy="245" r="3"/></g>
+</svg>

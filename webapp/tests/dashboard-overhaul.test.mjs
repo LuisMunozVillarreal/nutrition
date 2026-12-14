@@ -190,8 +190,8 @@ test('dashboard query and actions include required data shape and remove hydrati
   assert.match(dashboardSource, /intakeCount/)
   assert.doesNotMatch(dashboardSource, /^\s*measurements\s*\{/m)
   assert.doesNotMatch(dashboardSource, /weekPlans\s*\{/)
-  assert.match(dashboardSource, /Log today weight/i)
-  assert.match(dashboardSource, /Log a meal/i)
+  assert.match(dashboardSource, /Log weight/i)
+  assert.match(dashboardSource, /Log meal/i)
   assert.match(dashboardSource, /role="progressbar"/)
   assert.match(dashboardSource, /aria-valuetext=/)
   assert.match(trendChartSource, /key=\{marker\.id\}/)
@@ -201,10 +201,18 @@ test('dashboard query and actions include required data shape and remove hydrati
   assert.match(dashboardSource, /requestSequence/)
   assert.match(dashboardSource, /isCurrentLocalDate\(today\.day\)/)
   assert.match(dashboardSource, /href=\{mealLogHref\}/)
-  assert.match(dashboardSource, /today && todayIsCurrent \?/)
-  assert.match(dashboardSource, /uppercase tracking-wider text-slate-400/)
+  assert.match(dashboardSource, /today && todayIsCurrent/)
+  assert.match(dashboardSource, /Open diary/)
   assert.doesNotMatch(dashboardSource, /Hydration/)
   assert.doesNotMatch(dashboardSource, /Measurement logging.*unavailable/i)
+})
+
+test('Today keeps both logging actions pinned with mobile safe-area space', async () => {
+  const css = await readFile(new URL('../src/app/today.css', import.meta.url), 'utf8')
+  assert.match(css, /\.today-header\s*\{[^}]*position:\s*sticky/)
+  assert.match(css, /@media\s*\(max-width: 768px\)[\s\S]*\.today-actions\s*\{[^}]*position:\s*fixed[^}]*bottom:\s*0/)
+  assert.match(css, /env\(safe-area-inset-bottom/)
+  assert.match(css, /url\(['"]?\/harvest\.svg/)
 })
 
 test('intake form source reads dayId from query parameters', async () => {

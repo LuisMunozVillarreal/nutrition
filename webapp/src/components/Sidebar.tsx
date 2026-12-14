@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 
 interface NavItem {
+  id?: string
   label: string
   href: string
   icon: React.ReactNode
@@ -45,7 +46,7 @@ const navSections: NavSection[] = [
     items: [
       { label: 'Week Plans', href: '/plans', icon: <Calendar size={18} /> },
       { label: 'Days', href: '/days', icon: <CalendarDays size={18} /> },
-      { label: 'Intakes', href: '/intakes', icon: <UtensilsCrossed size={18} /> },
+      { id: 'intakes', label: 'Food diary', href: '/intakes', icon: <UtensilsCrossed size={18} /> },
     ],
   },
   {
@@ -80,6 +81,8 @@ const navSections: NavSection[] = [
 
 function focusMainContent() {
   requestAnimationFrame(() => {
+    // The destination may have already focused its first logging field.
+    if (document.querySelector('.main-content :focus')) return
     document.querySelector<HTMLElement>('.main-content')?.focus({ preventScroll: true })
   })
 }
@@ -197,8 +200,8 @@ export default function Sidebar() {
         <Link href="/" aria-label="Go to dashboard" className="mobile-header-button">
           <Home size={22} aria-hidden="true" />
         </Link>
-        <Link href="/" className="text-lg font-black tracking-tight no-underline">
-          <span className="text-gradient">Nutrition</span>
+        <Link href="/" className="wordmark">
+          Nutrition
         </Link>
         <button
           ref={menuButtonRef}
@@ -235,9 +238,9 @@ export default function Sidebar() {
         >
           <X size={24} aria-hidden="true" />
         </button>
-        <div className="px-6 mb-6">
-          <Link href="/" className="text-xl font-black tracking-tight text-white no-underline">
-            <span className="text-gradient">Nutrition</span>
+        <div className="px-5 mb-4">
+          <Link href="/" className="wordmark">
+            Nutrition
           </Link>
         </div>
 
@@ -255,7 +258,7 @@ export default function Sidebar() {
                   href={item.href}
                   className={`sidebar-link ${isActive ? 'active' : ''}`}
                   aria-current={isActive ? 'page' : undefined}
-                  data-testid={`nav-${item.label.toLowerCase().replace(/\s+/g, '-')}`}
+                  data-testid={`nav-${item.id ?? item.label.toLowerCase().replace(/\s+/g, '-')}`}
                   onClick={closeMenu}
                 >
                   {item.icon}
@@ -266,7 +269,7 @@ export default function Sidebar() {
           </div>
         ))}
 
-        <div className="mt-auto pt-6 border-t border-white/5 mx-4">
+        <div className="mt-4 pt-3 border-t border-[var(--line)]">
           <button
             onClick={() => {
               closeMenu()
