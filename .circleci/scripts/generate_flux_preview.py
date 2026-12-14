@@ -290,7 +290,7 @@ spec:
   interval: 1m0s
   url: ssh://git@github.com/LuisMunozVillarreal/nutrition
   ref:
-    branch: {json.dumps(branch)}
+    branch: {json.dumps(branch, ensure_ascii=False)}
   secretRef:
     name: nutrition-git
 """
