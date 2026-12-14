@@ -191,8 +191,68 @@ test('typing pauses camera reads and clearing a failed search resumes scanning',
   await act(async () => { resolveScan('123') })
   assert.equal(push.mock.calls.length, 0)
   scanResult = '456'
-  fireEvent.click(buttonByText(container, 'Clear search'))
+  const clear = buttonByText(container, 'Clear search')
+  clear.focus()
+  fireEvent.click(clear)
+  assert.ok(document.activeElement === search)
+  assert.equal(search.value, '')
   await settle(() => assert.deepEqual(push.mock.calls, [['/intakes/new?dayDate=2026-10-01&productId=p1']]))
+})
+
+test('manual entry can restart the camera after food search clears a barcode result', async () => {
+  scanSearchParams = new URLSearchParams('mode=intake')
+  supported = true
+  detector = {}
+  cameraResult = { getTracks: () => [] }
+  scanResult = new Promise(() => {})
+  graphqlImpl = async (operation) => {
+    if (operation.includes('MostUsedFoods')) return { mostUsedFoods: [] }
+    if (operation.includes('foodProducts')) return { foodProducts: [] }
+    return { foodProductByBarcode: { product: null, openFoodFacts: null } }
+  }
+  const container = await mount()
+  await settle(() => assert.equal(scanSignals.length, 1))
+  fireEvent.click(buttonByText(container, 'Type barcode instead'))
+  fireEvent.change(container.querySelector('#barcode-input'), { target: { value: '123' } })
+  fireEvent.submit(container.querySelector('form'))
+  await settle(() => assert.ok(buttonByText(container, 'Scan another')))
+
+  const search = container.querySelector('#food-search')
+  fireEvent.change(search, { target: { value: 'rice' } })
+  await settle(() => assert.match(container.textContent, /No matching foods/))
+  const clear = buttonByText(container, 'Clear search')
+  clear.focus()
+  fireEvent.click(clear)
+  assert.ok(document.activeElement === search)
+  assert.equal(container.querySelector('#barcode-input').value, '123')
+  assert.equal(cameraStartCalls, 1)
+  const restart = mountedView.getByRole('button', { name: 'Use camera' })
+  fireEvent.click(restart)
+  await settle(() => assert.equal(scanSignals.length, 2))
+  assert.match(container.textContent, /Point the camera/)
+})
+
+test('restarting the camera cancels a pending manual lookup and re-enables manual entry', async () => {
+  scanSearchParams = new URLSearchParams('mode=intake')
+  supported = true
+  detector = {}
+  cameraResult = { getTracks: () => [] }
+  scanResult = new Promise(() => {})
+  const lookup = Promise.withResolvers()
+  graphqlImpl = async (operation) => operation.includes('MostUsedFoods') ? { mostUsedFoods: [] } : lookup.promise
+  const container = await mount()
+  await settle(() => assert.equal(scanSignals.length, 1))
+  fireEvent.click(buttonByText(container, 'Type barcode instead'))
+  fireEvent.change(container.querySelector('#barcode-input'), { target: { value: '123' } })
+  fireEvent.submit(container.querySelector('form'))
+  assert.ok(buttonByText(container, 'Looking up').disabled)
+
+  fireEvent.click(buttonByText(container, 'Use camera'))
+  await settle(() => assert.equal(scanSignals.length, 2))
+  fireEvent.click(buttonByText(container, 'Type barcode instead'))
+  assert.equal(container.querySelector('button[type=submit]').disabled, false)
+  await act(async () => { lookup.resolve({ foodProductByBarcode: { product: { id: 'late' } } }) })
+  assert.equal(push.mock.calls.length, 0)
 })
 
 test('typing cancels pending manual lookup without disabling the next attempt', async () => {
