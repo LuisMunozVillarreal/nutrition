@@ -271,10 +271,13 @@ def main():
             manifest.write_text(yaml.safe_dump_all(children))
             module.__file__ = str(Path(directory) / "bootstrap.py")
             module.create(args.context)
-            module.change(args.context, "seed", images)
+            for name in module.APPS:
+                uids[name] = get("kustomization", name)["metadata"]["uid"]
+            checkpoint = [uids[name] for name in module.APPS]
+            module.change(args.context, "seed", images, checkpoint)
             for name in module.APPS:
                 obj = get("kustomization", name)
-                uids[name] = obj["metadata"]["uid"]
+                assert uids[name] == obj["metadata"]["uid"]
                 assert obj["spec"]["suspend"] is True
                 assert obj["spec"]["images"] == images
             check(True)
@@ -286,7 +289,7 @@ def main():
             print(
                 "PASS: create/seed and repeated real parent adoption preserve images, suspension, UIDs and ownership"
             )
-            module.change(args.context, "resume", images)
+            module.change(args.context, "resume", images, checkpoint)
             reconcile("kustomization", parent_name)
             check(False)
             for name in module.APPS:

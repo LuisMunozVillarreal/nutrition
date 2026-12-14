@@ -26,6 +26,11 @@ class BootstrapTests(unittest.TestCase):
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
         self.resources = {}
+        self.checkpoint = [
+            "--expected-uids",
+            "test-nutrition-production",
+            "test-nutrition-staging",
+        ]
         self.events = []
         self.fail_verb = None
         self.fail_write_name = None
@@ -101,9 +106,14 @@ class BootstrapTests(unittest.TestCase):
             self.fail("unexpected kubectl command")
         return subprocess.CompletedProcess(command, 0, output, "")
 
-    def run_action(self, action, backend="a" * 40, webapp="b" * 40):
+    def run_action(
+        self, action, backend="a" * 40, webapp="b" * 40, retry=False
+    ):
         args = [action, "--context", "test-context"]
+        if retry and action == "resume":
+            args += ["--completed-uid", "test-nutrition-production"]
         if action != "create":
+            args += self.checkpoint
             args += ["--backend-sha", backend, "--webapp-sha", webapp]
         return self.module.main(args)
 
@@ -216,6 +226,24 @@ class BootstrapTests(unittest.TestCase):
             self.resources["nutrition-staging"]["spec"]["suspend"], True
         )
 
+    def test_create_rejects_images_added_during_recovery(self):
+        first, second = self.module.APPS
+        self.fail_write_name = second
+        self.assertEqual(self.run_action("create"), 1)
+        self.fail_write_name = None
+        survivor = self.resources[first]
+        original = self.module.kubectl
+
+        def inject(context, verb, *args, **kwargs):
+            result = original(context, verb, *args, **kwargs)
+            if verb == "create":
+                survivor["spec"]["images"] = [{"newTag": "latest"}]
+            return result
+
+        with patch.object(self.module, "kubectl", side_effect=inject):
+            with self.assertRaises(self.module.BootstrapError):
+                self.module.create("test-context", survivor["metadata"]["uid"])
+
     def test_create_never_adopts_existing_children(self):
         self.prepare()
         before = copy.deepcopy(self.resources)
@@ -295,6 +323,22 @@ class BootstrapTests(unittest.TestCase):
             self.resources[second]["spec"]["images"],
         )
 
+    def test_retry_rejects_a_replaced_pending_child(self):
+        _, second = self.module.APPS
+        for action in ("seed", "resume"):
+            with self.subTest(action=action):
+                self.resources.clear()
+                self.assertEqual(self.run_action("create"), 0)
+                if action == "resume":
+                    self.assertEqual(self.run_action("seed"), 0)
+                self.fail_write_name = second
+                self.assertEqual(self.run_action(action), 1)
+                self.fail_write_name = None
+                self.resources[second]["metadata"]["uid"] = "replacement"
+                self.events.clear()
+                self.assertEqual(self.run_action(action, retry=True), 1)
+                self.assertFalse(any(e[0] == "patch" for e in self.events))
+
     def test_seed_readback_detects_failed_persistence(self):
         self.assertEqual(self.run_action("create"), 0)
         self.drop_seed = True
@@ -321,6 +365,7 @@ class BootstrapTests(unittest.TestCase):
             "a" * 40,
             "--webapp-sha",
             "b" * 40,
+            *self.checkpoint,
             "--completed-uid",
         ]
         before = copy.deepcopy(self.resources)
@@ -356,6 +401,7 @@ class BootstrapTests(unittest.TestCase):
                 "a" * 40,
                 "--webapp-sha",
                 "b" * 40,
+                *self.checkpoint,
                 "--completed-uid",
                 self.resources[second]["metadata"]["uid"],
             ]

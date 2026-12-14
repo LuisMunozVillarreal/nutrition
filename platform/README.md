@@ -141,7 +141,21 @@ assume a skip-CI commit published either image. Never use
 
 ```sh
 python3 platform/bootstrap.py create --context "$KUBE_CONTEXT"
+```
+
+After successful creation, record both original UIDs in the private installation
+record. Use these same values for every `seed` and `resume`, including retries.
+Never refresh a checkpoint from a replacement object. If the original record
+is unavailable, stop and investigate before proceeding.
+
+```sh
+PRODUCTION_UID=$(kubectl --context "$KUBE_CONTEXT" -n flux-system get kustomization nutrition-production -o jsonpath='{.metadata.uid}')
+STAGING_UID=$(kubectl --context "$KUBE_CONTEXT" -n flux-system get kustomization nutrition-staging -o jsonpath='{.metadata.uid}')
+```
+
+```sh
 python3 platform/bootstrap.py seed --context "$KUBE_CONTEXT" \
+  --expected-uids "$PRODUCTION_UID" "$STAGING_UID" \
   --backend-sha "$BACKEND_SHA" --webapp-sha "$WEBAPP_SHA"
 ```
 
@@ -166,6 +180,7 @@ approve the first rollout and run:
 
 ```sh
 python3 platform/bootstrap.py resume --context "$KUBE_CONTEXT" \
+  --expected-uids "$PRODUCTION_UID" "$STAGING_UID" \
   --backend-sha "$BACKEND_SHA" --webapp-sha "$WEBAPP_SHA"
 ```
 

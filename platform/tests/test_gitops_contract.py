@@ -167,6 +167,9 @@ class GitOpsContracts(unittest.TestCase):
             )
         ]
         self.assertEqual(steps, sorted(steps))
+        self.assertEqual(
+            text.count('--expected-uids "$PRODUCTION_UID" "$STAGING_UID"'), 2
+        )
         self.assertIn("rebase or update every active preview branch", text)
         self.assertIn("Do not rerun historical pipelines", text)
         self.assertIn("generate_flux_preview.py", text)

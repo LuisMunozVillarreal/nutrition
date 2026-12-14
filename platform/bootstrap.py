@@ -144,15 +144,25 @@ def create(context, completed_uid=None):
     )
     after = read_apps(context)
     validate(after)
+    if any("images" in child["spec"] for child in after):
+        raise BootstrapError("Unexpected images during create.")
     if completed_uid and not any(
         r["metadata"]["uid"] == completed_uid for r in after
     ):
         raise BootstrapError("Surviving child changed during recovery.")
 
 
-def change(context, action, images, completed_uid=None):
+def change(context, action, images, expected_uids, completed_uid=None):
     """Seed while suspended or explicitly resume after checking both children."""
     resources = read_apps(context)
+    if (
+        not expected_uids
+        or not all(expected_uids)
+        or len(set(expected_uids)) != len(APPS)
+        or [r["metadata"]["uid"] for r in resources if r]
+        != list(expected_uids)
+    ):
+        raise BootstrapError("Both original child UIDs must match.")
     pending = []
     if completed_uid is not None and (
         action != "resume"
@@ -222,6 +232,12 @@ def main(argv=None):
     parser.add_argument("action", choices=("create", "seed", "resume"))
     parser.add_argument("--context", required=True)
     parser.add_argument(
+        "--expected-uids",
+        nargs=2,
+        metavar=("PRODUCTION", "STAGING"),
+        help="original child UIDs from create, required for seed and resume",
+    )
+    parser.add_argument(
         "--completed-uid", help="confirmed UID after partial create or resume"
     )
     parser.add_argument("--backend-sha")
@@ -247,7 +263,13 @@ def main(argv=None):
         if args.action == "create":
             create(args.context, args.completed_uid)
         else:
-            change(args.context, args.action, images, args.completed_uid)
+            change(
+                args.context,
+                args.action,
+                images,
+                args.expected_uids,
+                args.completed_uid,
+            )
     except (
         BootstrapError,
         ValueError,
