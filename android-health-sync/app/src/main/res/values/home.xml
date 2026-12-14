@@ -1,4 +1,5 @@
 <resources>
+    <dimen name="card_gutter">20dp</dimen>
     <string name="home_settings">Sync settings</string>
     <string name="home_steps">Daily steps</string>
     <string name="home_garmin">Garmin activities</string>

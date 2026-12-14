@@ -11,7 +11,8 @@
         android:layout_height="wrap_content"
         android:minHeight="72dp"
         android:background="@color/surface"
-        android:paddingStart="16dp"
+        android:paddingStart="@dimen/card_gutter"
+        app:buttonGravity="center_vertical"
         app:logo="@drawable/ic_brand"
         app:titleMarginStart="10dp"
         app:titleTextColor="@color/dash_text"
@@ -31,9 +32,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingStart="20dp"
+            android:paddingStart="@dimen/card_gutter"
             android:paddingTop="6dp"
-            android:paddingEnd="20dp"
+            android:paddingEnd="@dimen/card_gutter"
             android:paddingBottom="24dp">
 
             <com.google.android.material.card.MaterialCardView

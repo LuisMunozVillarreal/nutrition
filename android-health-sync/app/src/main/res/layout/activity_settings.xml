@@ -7,10 +7,13 @@
 
     <com.google.android.material.appbar.MaterialToolbar
         android:id="@+id/settings_app_bar"
+        android:theme="@style/SettingsToolbarTheme"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/dash_bg"
-        android:paddingHorizontal="16dp"
+        android:paddingStart="@dimen/card_gutter"
+        android:paddingEnd="@dimen/card_gutter"
+        app:buttonGravity="center_vertical"
         android:paddingVertical="11dp"
         app:navigationContentDescription="@string/upload_back"
         app:navigationIcon="@drawable/settings_back"
@@ -38,7 +41,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingHorizontal="20dp"
+            android:paddingHorizontal="@dimen/card_gutter"
             android:paddingBottom="20dp">
 
             <LinearLayout style="@style/SettingsPanel">
