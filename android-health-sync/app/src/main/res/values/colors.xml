@@ -11,5 +11,4 @@
     <color name="outline">@color/dash_muted</color>
     <color name="error">#BA1A1A</color>
 
-    <color name="launcher_background">#345D9D</color>
 </resources>
