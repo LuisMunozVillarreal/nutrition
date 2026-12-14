@@ -67,10 +67,13 @@ class MainActivity : ComponentActivity() {
     private var backgroundSupported = false
     private var busy = false
     private var failure: String? = null
+    private var completionBeforeFailure: String? = null
     private val syncButton by lazy { findViewById<MaterialButton>(R.id.btn_sync) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        failure = savedInstanceState?.getString("syncFailure")
+        completionBeforeFailure = savedInstanceState?.getString("completionBeforeFailure")
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
         val toolbar = findViewById<MaterialToolbar>(R.id.top_app_bar)
@@ -92,7 +95,9 @@ class MainActivity : ComponentActivity() {
                     coordinator.completionUpdates()) { connection, upload, completed ->
                     Triple(connection, upload, completed)
                 }.collect { (connection, upload, completed) ->
-                    if (completed != attempt || connection != account) failure = null
+                    if (connection != AccountConnection.CONNECTED || completed?.observedAt != completionBeforeFailure) {
+                        failure = null
+                    }
                     account = connection
                     receipt = upload
                     attempt = completed
@@ -104,6 +109,12 @@ class MainActivity : ComponentActivity() {
             repeatOnLifecycle(Lifecycle.State.RESUMED) { refreshHealth() }
         }
         if (intent.action == ACTION_SHOW_PERMISSIONS_RATIONALE) showPrivacy()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("syncFailure", failure)
+        outState.putString("completionBeforeFailure", completionBeforeFailure)
+        super.onSaveInstanceState(outState)
     }
 
     private fun openSettings() = startActivity(Intent(this, SettingsActivity::class.java))
@@ -159,9 +170,9 @@ class MainActivity : ComponentActivity() {
             !connected -> "Get connected"
             !healthAvailable -> "Check access"
             !canRead -> "Allow access"
-            incomplete -> "Partly synced"
             failure != null -> "Sync failed"
             noUpload != null -> "Nothing sent"
+            incomplete -> "Partly synced"
             current == null -> getString(R.string.status_ready)
             skipped -> "Records skipped"
             current.activities.isEmpty() && current.records.isEmpty() -> "No records"
@@ -175,7 +186,7 @@ class MainActivity : ComponentActivity() {
             !connected -> "Sign in to Nutrition"
             !healthAvailable -> "Health Connect is unavailable"
             !canRead -> "Choose what to share"
-            noUpload != null && failure == null && !incomplete ->
+            noUpload != null && failure == null ->
                 getString(R.string.last_sync_no_upload, time(noUpload.observedAt))
             failure != null -> "Try syncing again"
             else -> current?.let { time(it.acknowledgedAt) } ?: getString(R.string.last_sync_never)
@@ -187,7 +198,7 @@ class MainActivity : ComponentActivity() {
             account == AccountConnection.DISCONNECTED -> "Set up sync"
             account == AccountConnection.SIGN_IN_REQUIRED -> getString(R.string.button_sign_in_again)
             !ready -> "Open settings"
-            incomplete || failure != null -> "Try again"
+            (incomplete && noUpload == null) || failure != null -> "Try again"
             else -> getString(R.string.button_sync_now)
         }
         if (ready) syncButton.setIconResource(R.drawable.ic_sync) else syncButton.icon = null
@@ -195,8 +206,9 @@ class MainActivity : ComponentActivity() {
         findViewById<LinearProgressIndicator>(R.id.progress_sync).isVisible = busy
         val warning = when {
             busy -> null
-            incomplete -> "Not all Garmin activities were confirmed. Sync again to retry."
             failure != null -> failure
+            noUpload != null -> null
+            incomplete -> "Not all Garmin activities were confirmed. Sync again to retry."
             skipped -> "Some records were skipped. View upload details to see why."
             else -> null
         }
@@ -248,6 +260,7 @@ class MainActivity : ComponentActivity() {
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
+                completionBeforeFailure = coordinator.lastSync()?.observedAt
                 failure = when (error) {
                     is ApiException, is SyncException -> error.message
                     else -> null
