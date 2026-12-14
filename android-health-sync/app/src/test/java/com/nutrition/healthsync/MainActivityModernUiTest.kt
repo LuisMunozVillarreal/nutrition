@@ -227,6 +227,29 @@ class MainActivityModernUiTest {
         assertEquals(R.mipmap.ic_launcher, activity.applicationInfo.icon)
     }
 
+    @Test
+    fun `header icons align with cards and settings stays level after insets`() {
+        val home = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val settings = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        for ((bar, scroll) in listOf(
+            home.findViewById<MaterialToolbar>(R.id.top_app_bar) to home.findViewById<ScrollView>(R.id.main_scroll),
+            settings.findViewById<MaterialToolbar>(R.id.settings_app_bar) to settings.findViewById<ScrollView>(R.id.settings_scroll),
+        )) {
+            ViewCompat.dispatchApplyWindowInsets(bar, WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 48, 0, 0)).build())
+            bar.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST))
+            bar.layout(0, 0, bar.measuredWidth, bar.measuredHeight)
+            val icon = descendants(bar).filterIsInstance<android.widget.ImageView>().first()
+            val visibleStart = icon.left + (icon.width - icon.drawable.intrinsicWidth) / 2
+            assertEquals(scroll.getChildAt(0).paddingStart, visibleStart)
+            if (bar.logo != null) {
+                val menu = descendants(bar).filterIsInstance<androidx.appcompat.widget.ActionMenuView>().first()
+                assertEquals(icon.top + icon.bottom, menu.top + menu.bottom)
+            }
+        }
+    }
+
     private fun descendants(root: View): Sequence<View> = sequence {
         yield(root)
         if (root is ViewGroup) {

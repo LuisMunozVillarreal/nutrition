@@ -35,7 +35,7 @@ the encrypted production pairing and configuration.
 
 The sandbox APK is written to
 `app/build/outputs/apk/sandbox/debug/app-sandbox-debug.apk`. It installs beside
-the production profile as **Nutrition Test** with the isolated
+the production profile as **Nutrition Sync Test** with the isolated
 `com.nutrition.healthsync.testing` identity. Use it for preview or staging
 servers so production configuration and scheduled sync remain untouched.
 
