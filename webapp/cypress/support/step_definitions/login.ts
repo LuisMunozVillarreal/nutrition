@@ -27,15 +27,7 @@ Then('I should be redirected to the home page', () => {
 })
 
 Then('I should see a welcome message', () => {
-  cy.get('body', { timeout: 10000 }).should('exist')
-  cy.get('body').then(($body) => {
-    const bodyText = $body.text()
-    const hasDashboard =
-      bodyText.includes('Time to dominate') ||
-      bodyText.includes('Your daily metrics') ||
-      bodyText.includes('Current Weight') ||
-      bodyText.includes('Body Composition')
-
-    expect(hasDashboard, 'Dashboard content should be visible').to.be.true
-  })
+  cy.get('[data-testid="dashboard-greeting"]', { timeout: 10000 }).should('be.visible').and('contain', 'Today')
+  cy.contains('a', 'Log meal').should('be.visible')
+  cy.contains('a', 'Log weight').should('be.visible')
 })

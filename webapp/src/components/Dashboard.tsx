@@ -1,7 +1,6 @@
 'use client'
 
-import { motion } from 'framer-motion'
-import { Activity, ArrowRight, Target, UtensilsCrossed, Weight } from 'lucide-react'
+import { ArrowRight, BookOpen, Scale, UtensilsCrossed } from 'lucide-react'
 import { signOut, useSession } from 'next-auth/react'
 import Link from 'next/link'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -130,167 +129,114 @@ export default function Dashboard() {
   const latestMeasurement = measurements.at(-1)
   const today = summary?.todayNutrition ?? null
   const todayIsCurrent = today !== null && isCurrentLocalDate(today.day)
-  const mealLogHref = today && todayIsCurrent
-    ? `/scan?${new URLSearchParams({ mode: 'intake', dayId: today.id })}`
+  const currentDay = today && todayIsCurrent ? today : null
+  const mealLogHref = currentDay
+    ? `/scan?${new URLSearchParams({ mode: 'intake', dayId: currentDay.id })}`
     : '/scan?mode=intake'
   const currentWeight = latestMeasurement?.weight ?? summary?.latestWeight ?? null
   const currentBodyFat = latestMeasurement?.bodyFatPerc ?? summary?.latestBodyFat ?? null
-  const firstName = response?.me?.firstName || session?.user?.name?.split(' ')[0] || 'Athlete'
+  const firstName = response?.me?.firstName || session?.user?.name?.split(' ')[0]
 
   return (
-    <div className="min-h-screen p-6 text-white md:p-12">
-      <motion.header
-        initial={{ opacity: 0, y: -20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
-        className="mb-10"
-      >
-        <p className="mb-2 text-sm font-bold uppercase tracking-[0.22em] text-purple-400">Daily dashboard</p>
-        <h1 data-testid="dashboard-greeting" className="mb-3 text-4xl font-black tracking-tight md:text-6xl">
-          {`Time to dominate, ${firstName}!`}
-        </h1>
-        <p className="max-w-2xl text-lg text-slate-400">
-          Log what matters today and keep your progress moving.
-        </p>
-      </motion.header>
+    <div className="today-page">
+      <header className="today-header">
+        <h1 data-testid="dashboard-greeting">{firstName ? `Today, ${firstName}` : 'Today'}</h1>
+        <section aria-label="Quick actions" className="today-actions">
+          <Link href={mealLogHref}><UtensilsCrossed aria-hidden="true" size={20} />Log meal</Link>
+          <Link href="/measurements/new"><Scale aria-hidden="true" size={20} />Log weight</Link>
+        </section>
+      </header>
 
-      <section aria-label="Quick actions" className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <QuickAction
-          href="/measurements/new"
-          icon={<Weight size={24} />}
-          title="Log today weight"
-          description="Add your daily weight and body-fat measurement."
-          accent="purple"
-        />
-        <QuickAction
-          href={mealLogHref}
-          icon={<UtensilsCrossed size={24} />}
-          title="Log a meal"
-          description="Scan a product or choose one of your most-used foods."
-          accent="emerald"
-        />
-      </section>
-
-      {error && (
-        <div role="alert" className="mb-8 rounded-2xl border border-red-400/30 bg-red-500/10 p-4 text-red-200">
+      {error ? (
+        <div role="alert" className="today-panel">
           Dashboard data could not be loaded. Please refresh and try again.
         </div>
-      )}
-
-      <section aria-label="Today at a glance" className="grid grid-cols-1 gap-6 md:grid-cols-3">
-        <Card delay={0.1}>
-          <CardHeader title="Current Weight" icon={<Activity size={24} />} color="purple" />
-          {loading ? <LoadingValue /> : currentWeight === null ? (
-            <EmptyValue message="No weight logged yet" href="/measurements/new" linkText="Add your first measurement" />
-          ) : (
-            <div className="flex items-end gap-2">
-              <span className="text-5xl font-black">{currentWeight}</span>
-              <span className="mb-1 text-xl font-medium text-slate-400">kg</span>
-            </div>
-          )}
-        </Card>
-
-        <Card delay={0.2}>
-          <CardHeader title="Body Composition" icon={<Target size={24} />} color="emerald" />
-          {loading ? <LoadingValue /> : currentBodyFat === null && summary?.goalBodyFat === null ? (
-            <EmptyValue message="No body composition data yet" href="/measurements/new" linkText="Add a measurement" />
-          ) : (
-            <div className="flex items-end gap-5">
-              <Metric label="Current" value={currentBodyFat} suffix="%" />
-              <div className="mb-1 h-9 w-px bg-slate-700" />
-              <Metric label="Goal" value={summary?.goalBodyFat ?? null} suffix="%" highlight />
-            </div>
-          )}
-        </Card>
-
-        <Card delay={0.3}>
-          <CardHeader title="Today's Nutrition" icon={<UtensilsCrossed size={24} />} color="blue" />
-          {loading ? <LoadingValue /> : today && todayIsCurrent ? (
-            <div>
-              <div className="mb-2 flex items-end gap-2">
-                <span className="text-4xl font-black">{Math.round(today.energyKcal)}</span>
-                <span className="mb-1 text-sm text-slate-400">/ {Math.round(today.energyKcalGoal)} kcal</span>
-              </div>
-              <div className="mb-3 h-2 overflow-hidden rounded-full bg-slate-800">
-                <div
-                  role="progressbar"
-                  aria-label="Calories logged today"
-                  aria-valuemin={0}
-                  aria-valuemax={Math.max(1, Math.round(today.energyKcalGoal))}
-                  aria-valuenow={Math.min(
-                    Math.round(today.energyKcal),
-                    Math.max(1, Math.round(today.energyKcalGoal)),
-                  )}
-                  aria-valuetext={`${Math.round(today.energyKcal)} of ${Math.round(today.energyKcalGoal)} kilocalories`}
-                  className="h-full rounded-full bg-blue-400"
-                  style={{ width: `${Math.min(100, today.energyKcalGoal > 0 ? (today.energyKcal / today.energyKcalGoal) * 100 : 0)}%` }}
-                />
-              </div>
-              <p className="text-sm text-slate-400">{today.intakeCount} entries logged today</p>
-            </div>
-          ) : (
-            <EmptyValue message="No plan day found for today" href="/days" linkText="Choose a day" />
-          )}
-        </Card>
-      </section>
-
-      <motion.section
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.35, duration: 0.5 }}
-        className="glass-card mt-8 rounded-3xl p-6"
-        aria-labelledby="weight-trend-title"
-      >
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+      ) : loading ? (
+        <div role="status" className="today-panel">Loading dashboard…</div>
+      ) : (
+        <div className="today-grid">
           <div>
-            <h2 id="weight-trend-title" className="text-xl font-bold">Recent weight trend</h2>
-            <p className="text-sm text-slate-400">Your last {trend.length || 0} measurements</p>
+            <CalorieBalance day={currentDay} />
+            <section className="today-diary">
+              <h2>Food diary</h2>
+              <div className="today-row">
+                <BookOpen aria-hidden="true" size={22} />
+                <p>{currentDay
+                  ? `${currentDay.intakeCount} ${currentDay.intakeCount === 1 ? 'entry' : 'entries'} logged today`
+                  : 'No plan day found for today'}</p>
+                <Link href={currentDay ? `/days/${encodeURIComponent(currentDay.id)}` : '/days'}>
+                  {currentDay ? 'Open diary' : 'Choose a day'} <ArrowRight aria-hidden="true" size={16} />
+                </Link>
+              </div>
+            </section>
           </div>
-          <Link href="/measurements" className="flex items-center gap-2 text-sm font-bold text-purple-300 hover:text-purple-200">
-            View all <ArrowRight size={16} />
-          </Link>
+          <div className="today-panel">
+            <section className="today-trend">
+              <div className="today-row">
+                <h2>Weight trend</h2>
+                <Link href="/measurements">View all <ArrowRight aria-hidden="true" size={16} /></Link>
+              </div>
+              {currentWeight === null ? <p>No weight logged yet</p> : (
+                <strong className="today-weight">{currentWeight} kg</strong>
+              )}
+              {trend.length < 2 ? <p>Log at least two measurements to see your trend</p> : (
+                <WeightTrendChart
+                  series={trend}
+                  emptyMessage="Log at least two measurements to see your trend"
+                  emptyActionHref="/measurements/new"
+                  emptyActionLabel="Log weight"
+                />
+              )}
+            </section>
+            <section className="today-fat">
+              <h2>Body fat</h2>
+              {currentBodyFat === null && summary?.goalBodyFat == null ? (
+                <p>No body composition data yet</p>
+              ) : (
+                <dl>
+                  <FatMetric label="Current" value={currentBodyFat} />
+                  <FatMetric label="Goal" value={summary?.goalBodyFat} />
+                </dl>
+              )}
+            </section>
+          </div>
         </div>
-        {loading ? <div className="h-40 animate-pulse rounded-2xl bg-white/5" /> : (
-          <WeightTrendChart
-            series={trend}
-            emptyMessage="Log at least two measurements to see your trend"
-            emptyActionHref="/measurements/new"
-            emptyActionLabel="Log weight"
-          />
-        )}
-      </motion.section>
+      )}
     </div>
   )
 }
 
-function QuickAction({ href, icon, title, description, accent }: { href: string; icon: React.ReactNode; title: string; description: string; accent: 'purple' | 'emerald' }) {
-  const colors = accent === 'purple' ? 'border-purple-400/20 bg-purple-500/10 text-purple-300' : 'border-emerald-400/20 bg-emerald-500/10 text-emerald-300'
+function FatMetric({ label, value }: { label: string; value?: number | null }) {
+  return <div><dt>{label}</dt><dd>{value == null ? 'Not set' : `${value}%`}</dd></div>
+}
+
+function CalorieBalance({ day }: { day: TodayNutrition | null }) {
+  const logged = Math.round(day?.energyKcal ?? 0)
+  const goal = Math.round(day?.energyKcalGoal ?? 0)
+  const balance = goal - logged
+
   return (
-    <Link href={href} className={`group flex items-center gap-4 rounded-2xl border p-5 transition hover:-translate-y-0.5 hover:bg-white/10 ${colors}`}>
-      <div className="rounded-xl bg-black/20 p-3">{icon}</div>
-      <div className="flex-1"><h2 className="font-bold text-white">{title}</h2><p className="text-sm text-slate-400">{description}</p></div>
-      <ArrowRight className="transition-transform group-hover:translate-x-1" size={20} />
-    </Link>
+    <section className="today-balance">
+      <h2>Calorie balance</h2>
+      {!day ? <p>Choose a plan day to see your calorie balance.</p> : goal <= 0 ? (
+        <strong>{logged} kcal logged</strong>
+      ) : (
+        <>
+          <strong>{Math.abs(balance)} kcal {balance < 0 ? 'over' : 'left'}</strong>
+          <p>{logged} of {goal} kcal logged</p>
+          <div className="today-track">
+            <div
+              role="progressbar"
+              aria-label="Calories logged today"
+              aria-valuemin={0}
+              aria-valuemax={goal}
+              aria-valuenow={Math.min(logged, goal)}
+              aria-valuetext={`${logged} of ${goal} kilocalories`}
+              style={{ width: `${Math.min(100, logged / goal * 100)}%` }}
+            />
+          </div>
+        </>
+      )}
+    </section>
   )
-}
-
-function CardHeader({ title, icon, color }: { title: string; icon: React.ReactNode; color: 'purple' | 'emerald' | 'blue' }) {
-  const colors = { purple: 'bg-purple-500/20 text-purple-400', emerald: 'bg-emerald-500/20 text-emerald-400', blue: 'bg-blue-500/20 text-blue-400' }
-  return <div className="mb-4 flex items-center justify-between"><h3 className="text-xl font-bold text-slate-200">{title}</h3><div className={`rounded-full p-2 ${colors[color]}`}>{icon}</div></div>
-}
-
-function Metric({ label, value, suffix, highlight = false }: { label: string; value: number | null; suffix: string; highlight?: boolean }) {
-  return <div><p className="text-xs font-bold uppercase tracking-wider text-slate-400">{label}</p><div className="flex items-end gap-1"><span className={`text-4xl font-black ${highlight ? 'text-emerald-400' : 'text-white'}`}>{value ?? 'Not set'}</span>{value !== null && <span className="mb-1 text-sm text-slate-400">{suffix}</span>}</div></div>
-}
-
-function LoadingValue() {
-  return <div aria-label="Loading dashboard value" className="h-12 w-36 animate-pulse rounded-xl bg-white/5" />
-}
-
-function EmptyValue({ message, href, linkText }: { message: string; href: string; linkText: string }) {
-  return <div className="py-3"><p className="mb-2 text-slate-400">{message}</p><Link href={href} className="text-sm font-bold text-purple-300 hover:text-purple-200">{linkText} →</Link></div>
-}
-
-function Card({ children, delay }: { children: React.ReactNode; delay: number }) {
-  return <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay, duration: 0.5, ease: 'easeOut' }} className="glass-card rounded-3xl p-6 transition-colors hover:bg-white/5">{children}</motion.div>
 }

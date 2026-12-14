@@ -9,6 +9,8 @@ interface FormFieldProps {
   required?: boolean
   readOnly?: boolean
   placeholder?: string
+  autoFocus?: boolean
+  inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode']
   step?: string
   min?: string | number
   max?: string | number
@@ -25,6 +27,8 @@ export function FormField({
   required = false,
   readOnly = false,
   placeholder,
+  autoFocus,
+  inputMode,
   step,
   min,
   max,
@@ -48,6 +52,8 @@ export function FormField({
         readOnly={readOnly}
         disabled={readOnly}
         placeholder={placeholder}
+        autoFocus={autoFocus}
+        inputMode={inputMode}
         step={step}
         min={min}
         max={max}

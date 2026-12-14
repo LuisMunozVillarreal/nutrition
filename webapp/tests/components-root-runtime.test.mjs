@@ -93,7 +93,8 @@ vi.doMock('framer-motion', () => ({
   }),
 }))
 vi.doMock('next/font/google', () => ({
-  Geist: () => ({ variable: '--font-sans' }),
+  DM_Sans: () => ({ variable: '--font-body' }),
+  DM_Serif_Display: () => ({ variable: '--font-display' }),
   Geist_Mono: () => ({ variable: '--font-mono' }),
 }))
 vi.doMock('graphql-request', () => ({
@@ -210,6 +211,7 @@ test('DataTable safely renders without optional actions and recovers when a sort
   const rows = [{ id: 1, name: 'B' }, { id: 2, name: 'A' }]
   const columns = [{ key: 'name', label: 'Name', accessor: (row) => row.name }]
   const view = render(React.createElement(DataTable, { columns, data: rows }))
+  assert.equal(screen.getByTestId('table-row-1').querySelector('td').dataset.label, 'Name')
   fireEvent.click(screen.getByText('Name'))
   view.rerender(React.createElement(DataTable, { columns: [], data: rows }))
   fireEvent.click(screen.getByTestId('table-row-1'))
@@ -540,6 +542,7 @@ test('Sidebar hides without a session and renders active links, drawer, and logo
   view.rerender(React.createElement(Sidebar))
   assert.match(screen.getByTestId('nav-products').className, /active/)
   assert.doesNotMatch(screen.getByTestId('nav-dashboard').className, /active/)
+  assert.equal(screen.getByTestId('nav-intakes').textContent, 'Food diary')
   assert.equal(screen.getAllByRole('link').length, 15)
   assert.equal(screen.queryByTestId('nav-scan-products'), null)
   assert.equal(screen.getByTestId('nav-devices').getAttribute('href'), '/devices')
@@ -615,6 +618,19 @@ test('Sidebar mobile drawer traps focus, closes on Escape, toggles inert, and re
   state.session = null
   view.rerender(React.createElement(Sidebar))
   await waitFor(() => assert.equal(view.container.textContent, ''))
+})
+
+test('Sidebar preserves focus in the logging field on navigation', async () => {
+  document.body.innerHTML = '<main class="main-content" tabindex="-1"><input type="number" /></main>'
+  state.session = { user: { name: 'A' } }
+  state.pathname = '/'
+  const view = render(React.createElement(Sidebar))
+  const field = document.querySelector('main input')
+  field.focus()
+  state.pathname = '/measurements/new'
+  view.rerender(React.createElement(Sidebar))
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  assert.equal(document.activeElement === field, true)
 })
 
 test('Sidebar closes the drawer and focuses main content when the pathname changes', async () => {
@@ -744,6 +760,14 @@ const dashboardPayload = (overrides = {}) => ({
   },
 })
 
+function assertLoggingLinks() {
+  for (const [name, href] of [['Log meal', '/scan?mode=intake'], ['Log weight', '/measurements/new']]) {
+    const link = screen.getByRole('link', { name })
+    assert.equal(link.getAttribute('href'), href)
+    assert.ok(link.querySelector('svg[aria-hidden="true"]'))
+  }
+}
+
 test('Dashboard skips fetching while unauthenticated and shows fallback empty states without a token', async () => {
   state.status = 'unauthenticated'
   const view = render(React.createElement(Dashboard))
@@ -754,12 +778,11 @@ test('Dashboard skips fetching while unauthenticated and shows fallback empty st
   state.request.mockImplementation(async () => ({ me: { firstName: null, dashboard: null } }))
   view.rerender(React.createElement(Dashboard))
   await waitFor(() => assert.equal(state.request.mock.calls.length, 1))
-  assert.equal(screen.getByTestId('dashboard-greeting').textContent, 'Time to dominate, Athlete!')
+  assert.equal(screen.getByTestId('dashboard-greeting').textContent, 'Today')
   assert.match(document.body.textContent, /No weight logged yet/)
-  assert.match(document.body.textContent, /CurrentNot set/)
-  assert.match(document.body.textContent, /GoalNot set/)
+  assert.equal(screen.getByRole('link', { name: 'Choose a day' }).getAttribute('href'), '/days')
   assert.match(document.body.textContent, /No plan day found for today/)
-  assert.equal(screen.getByRole('link', { name: /Log a meal/ }).getAttribute('href'), '/scan?mode=intake')
+  assert.equal(screen.getByRole('link', { name: 'Log meal' }).getAttribute('href'), '/scan?mode=intake')
 
   // A dashboard payload with no body composition values shows the empty state.
   cleanup()
@@ -775,7 +798,8 @@ test('Dashboard fetches the dashboard query with timezone offset and bearer auth
   state.request.mockImplementation(() => new Promise((done) => { resolve = done }))
   render(React.createElement(Dashboard))
   await waitFor(() => assert.equal(state.request.mock.calls.length, 1))
-  assert.ok(screen.getAllByLabelText('Loading dashboard value').length >= 3)
+  assert.match(screen.getByRole('status').textContent, /Loading dashboard/)
+  assertLoggingLinks()
 
   const [query, variables] = state.request.mock.calls[0]
   assert.match(query, /dashboard\s*\(/)
@@ -789,9 +813,11 @@ test('Dashboard fetches the dashboard query with timezone offset and bearer auth
       { id: 'r2', createdAt: '2026-01-02T00:00:00Z', weight: 80.5, bodyFatPerc: 19.8 },
     ],
   })))
-  assert.equal(screen.getByTestId('dashboard-greeting').textContent, 'Time to dominate, Fetched!')
+  assert.equal(screen.getByTestId('dashboard-greeting').textContent, 'Today, Fetched')
   // The latest measurement overrides the summary's latest values.
-  assert.match(document.body.textContent, /Current Weight80\.5kg/)
+  assert.match(document.body.textContent, /80\.5 kg/)
+  assert.ok(screen.getByRole('heading', { name: 'Weight trend' }))
+  assert.ok(screen.getByRole('heading', { name: 'Body fat' }))
   assert.match(document.body.textContent, /Current19\.8%/)
   assert.match(document.body.textContent, /Goal10%/)
   const trend = screen.getByRole('img', { name: /Weight trend from 81 kilograms to 80\.5 kilograms/ })
@@ -805,7 +831,7 @@ test('Dashboard renders today nutrition with a progress bar and scanner meal act
   state.request.mockImplementation(async () => dashboardPayload({
     latestWeight: 88.4,
     latestBodyFat: 22,
-    goalBodyFat: 18,
+    goalBodyFat: null,
     recentMeasurements: [{ id: 'r1', createdAt: '2026-01-01T00:00:00Z', weight: 88.4, bodyFatPerc: 22 }],
     todayNutrition: { id: 'day-7', day: localToday, energyKcal: 1560, energyKcalGoal: 2000, intakeCount: 4 },
   }))
@@ -813,17 +839,33 @@ test('Dashboard renders today nutrition with a progress bar and scanner meal act
   await waitFor(() => assert.ok(screen.getByRole('progressbar')))
   assert.equal(screen.getByRole('progressbar').getAttribute('aria-valuenow'), '1560')
   assert.equal(screen.getByRole('progressbar').getAttribute('aria-valuemax'), '2000')
+  assert.match(document.body.textContent, /GoalNot set/)
+  assert.match(document.body.textContent, /440 kcal left/)
   assert.match(document.body.textContent, /4 entries logged today/)
+  assert.equal(screen.getByRole('link', { name: 'Open diary' }).getAttribute('href'), '/days/day-7')
   const mealLink = screen.getAllByRole('link').find(
     (link) => link.getAttribute('href') === '/scan?mode=intake&dayId=day-7',
   )
   assert.ok(mealLink)
-  assert.match(mealLink.textContent, /Log a meal/)
+  assert.match(mealLink.textContent, /Log meal/)
   // A single measurement leaves the trend below the two-point threshold.
   assert.match(document.body.textContent, /Log at least two measurements to see your trend/)
 })
 
-test('Dashboard renders a zero-goal progress bar without dividing by zero', async () => {
+test('Dashboard shows excess calories and caps progress at the goal', async () => {
+  state.status = 'authenticated'
+  const day = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
+  state.request.mockImplementation(async () => dashboardPayload({
+    todayNutrition: { id: '7', day, energyKcal: 2100, energyKcalGoal: 2000, intakeCount: 1 },
+  }))
+  render(React.createElement(Dashboard))
+  await waitFor(() => assert.ok(screen.getByRole('progressbar')))
+  assert.equal(screen.getByRole('progressbar').getAttribute('aria-valuenow'), '2000')
+  assert.match(document.body.textContent, /100 kcal over/)
+  assert.match(document.body.textContent, /1 entry logged today/)
+})
+
+test('Dashboard shows intake without a misleading progress bar for a zero goal', async () => {
   state.status = 'authenticated'
   state.session = { accessToken: 't', user: { name: 'N' } }
   const localToday = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
@@ -831,9 +873,8 @@ test('Dashboard renders a zero-goal progress bar without dividing by zero', asyn
     todayNutrition: { id: 'day-zero', day: localToday, energyKcal: 1560, energyKcalGoal: 0, intakeCount: 2 },
   }))
   render(React.createElement(Dashboard))
-  await waitFor(() => assert.ok(screen.getByRole('progressbar')))
-  assert.equal(screen.getByRole('progressbar').getAttribute('aria-valuemax'), '1')
-  assert.equal(screen.getByRole('progressbar').style.width, '0%')
+  await waitFor(() => assert.match(document.body.textContent, /1560 kcal logged/))
+  assert.equal(screen.queryByRole('progressbar') === null, true)
 })
 
 test('Dashboard shows the empty trend hint and a non-current day fallback', async () => {
@@ -845,6 +886,7 @@ test('Dashboard shows the empty trend hint and a non-current day fallback', asyn
   }))
   render(React.createElement(Dashboard))
   await waitFor(() => assert.match(document.body.textContent, /No plan day found for today/))
+  assertLoggingLinks()
   assert.match(document.body.textContent, /Log at least two measurements to see your trend/)
 })
 
@@ -864,6 +906,8 @@ test('Dashboard signs out when the backend has no current user and surfaces requ
   await waitFor(() => assert.equal(errors.length, 1))
   assert.equal(errors[0][0], 'Failed to fetch dashboard data')
   assert.match(document.body.textContent, /Dashboard data could not be loaded/)
+  assertLoggingLinks()
+  assert.doesNotMatch(document.body.textContent, /No plan day found/)
   console.error = originalError
   view.unmount()
 })
@@ -979,7 +1023,7 @@ test('HomeClient and root page choose loading, signed-out, and dashboard views',
   state.status = 'authenticated'
   state.session = { user: { name: 'Ada Lovelace' } }
   view.rerender(React.createElement(Home))
-  assert.equal(screen.getByTestId('dashboard-greeting').textContent, 'Time to dominate, Ada!')
+  assert.equal(screen.getByTestId('dashboard-greeting').textContent, 'Today, Ada')
 })
 
 test('Providers wraps children, root layout composes the shell, and test page renders', () => {
@@ -991,7 +1035,7 @@ test('Providers wraps children, root layout composes the shell, and test page re
   assert.equal(layout.props.lang, 'en')
   const body = layout.props.children
   assert.equal(body.type, 'body')
-  assert.equal(body.props.className, '--font-sans --font-mono antialiased')
+  assert.equal(body.props.className, '--font-body --font-display --font-mono antialiased')
   assert.equal(body.props.children.type, Providers)
   assert.equal(body.props.children.props.children.type, AppShell)
   assert.equal(body.props.children.props.children.props.children, 'Layout child')

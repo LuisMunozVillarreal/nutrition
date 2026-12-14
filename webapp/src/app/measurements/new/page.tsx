@@ -49,6 +49,18 @@ export default function NewMeasurementPage() {
           content: (
             <>
               <FormField
+                label="Weight (kg)"
+                name="weight"
+                type="number"
+                step="0.1"
+                min="0.1"
+                value={form.weight}
+                onChange={handleChange}
+                inputMode="decimal"
+                autoFocus
+                required
+              />
+              <FormField
                 label="Body Fat (%)"
                 name="bodyFatPerc"
                 type="number"
@@ -57,16 +69,6 @@ export default function NewMeasurementPage() {
                 max="99.9"
                 value={form.bodyFatPerc}
                 onChange={handleChange}
-              />
-              <FormField
-                label="Weight (kg)"
-                name="weight"
-                type="number"
-                step="0.1"
-                min="0.1"
-                value={form.weight}
-                onChange={handleChange}
-                required
               />
               <ReadonlyField
                 label="BMR"

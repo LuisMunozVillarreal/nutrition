@@ -187,7 +187,7 @@ export default function MeasurementsPage() {
           <h2 id="weight-range-title" className="text-xl font-bold">Weight trend</h2>
           <p className="text-sm text-slate-400">Showing measurements for: {rangeLabel}</p>
         </div>
-        <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <label htmlFor="trend-range" className="flex w-full flex-col gap-1">
             <span className="text-xs font-semibold uppercase tracking-widest text-slate-300">Trend range</span>
             <select
@@ -195,7 +195,7 @@ export default function MeasurementsPage() {
               aria-label="Trend range"
               value={rangeSelection}
               onChange={(event) => setRangeSelection(event.target.value as RangeSelection)}
-              className="rounded-xl border border-white/20 bg-slate-900/50 px-3 py-2"
+              className="form-input"
             >
               {PRESETS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>
@@ -210,7 +210,7 @@ export default function MeasurementsPage() {
               aria-invalid={Boolean(validRangeMessage)}
               aria-describedby={validRangeMessage ? 'trend-range-error' : undefined}
               disabled={rangeSelection !== 'custom'}
-              className="rounded-xl border border-white/20 bg-slate-900/50 px-3 py-2"
+              className="form-input"
             />
           </label>
           <label htmlFor="trend-end-date" className="flex w-full flex-col gap-1">
@@ -223,7 +223,7 @@ export default function MeasurementsPage() {
               aria-invalid={Boolean(validRangeMessage)}
               aria-describedby={validRangeMessage ? 'trend-range-error' : undefined}
               disabled={rangeSelection !== 'custom'}
-              className="rounded-xl border border-white/20 bg-slate-900/50 px-3 py-2"
+              className="form-input"
             />
           </label>
         </div>

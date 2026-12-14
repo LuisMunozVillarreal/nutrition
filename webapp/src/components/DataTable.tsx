@@ -113,7 +113,7 @@ export default function DataTable<T extends { id: string | number }>({
                   data-testid={`table-row-${row.id}`}
                 >
                   {columns.map((col) => (
-                    <td key={col.key}>{col.accessor(row)}</td>
+                    <td key={col.key} data-label={col.label}>{col.accessor(row)}</td>
                   ))}
                   {onDelete && (
                     <td>

@@ -147,6 +147,74 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+test('intake search focuses immediately and filters products by brand and name', async () => {
+  session = { user: { isStaff: false } }
+  scanSearchParams = new URLSearchParams('mode=intake&dayId=7&intakeMeal=dinner&intakeNumServings=3')
+  graphqlImpl = async (operation) => operation.includes('foodProducts') ? {
+    foodProducts: [
+      { id: 'p1', brand: 'Farm', name: 'Yoghurt', size: 500, sizeUnit: 'g' },
+      { id: 'p2', brand: null, name: 'Rice', size: 1, sizeUnit: 'kg' },
+    ],
+  } : { mostUsedFoods: [] }
+  const container = await mount()
+  const search = container.querySelector('input[type=search]')
+  assert.ok(search && document.activeElement === search)
+  fireEvent.change(search, { target: { value: ' farm ' } })
+  await settle(() => assert.ok(buttonByText(container, 'Farm Yoghurt')))
+  assert.equal(buttonByText(container, 'Rice'), undefined)
+  fireEvent.change(search, { target: { value: 'xyz' } })
+  assert.match(container.textContent, /No matching foods/)
+  fireEvent.change(search, { target: { value: 'RICE' } })
+  assert.equal(graphqlCalls.filter(([op]) => op.includes('foodProducts')).length, 1)
+  fireEvent.click(buttonByText(container, 'Rice'))
+  assert.deepEqual(push.mock.calls, [['/intakes/new?intakeMeal=dinner&intakeNumServings=3&dayId=7&productId=p2']])
+})
+
+test('typing pauses camera reads and clearing a failed search resumes scanning', async () => {
+  scanSearchParams = new URLSearchParams('mode=intake&dayDate=2026-10-01')
+  supported = true
+  detector = {}
+  cameraResult = { getTracks: () => [] }
+  let resolveScan
+  scanResult = new Promise((resolve) => { resolveScan = resolve })
+  graphqlImpl = async (operation) => {
+    if (operation.includes('foodProducts')) throw new Error('offline')
+    if (operation.includes('MostUsedFoods')) return { mostUsedFoods: [] }
+    return { foodProductByBarcode: { product: { id: 'p1' } } }
+  }
+  const container = await mount()
+  await settle(() => assert.equal(scanSignals.length, 1))
+  const search = container.querySelector('#food-search')
+  fireEvent.change(search, { target: { value: 'rice' } })
+  await settle(() => assert.match(container.textContent, /Could not load foods/))
+  assert.ok(scanSignals[0].aborted)
+  await act(async () => { resolveScan('123') })
+  assert.equal(push.mock.calls.length, 0)
+  scanResult = '456'
+  fireEvent.click(buttonByText(container, 'Clear search'))
+  await settle(() => assert.deepEqual(push.mock.calls, [['/intakes/new?dayDate=2026-10-01&productId=p1']]))
+})
+
+test('typing cancels pending manual lookup without disabling the next attempt', async () => {
+  scanSearchParams = new URLSearchParams('mode=intake')
+  let resolveLookup
+  graphqlImpl = async (operation) => {
+    if (operation.includes('MostUsedFoods')) return { mostUsedFoods: [] }
+    if (operation.includes('foodProducts')) return { foodProducts: [] }
+    return new Promise((resolve) => { resolveLookup = resolve })
+  }
+  const container = await mount()
+  fireEvent.click(buttonByText(container, 'Enter a barcode manually'))
+  fireEvent.change(container.querySelector('#barcode-input'), { target: { value: '123' } })
+  fireEvent.submit(container.querySelector('form'))
+  const search = container.querySelector('#food-search')
+  fireEvent.change(search, { target: { value: 'rice' } })
+  await act(async () => { resolveLookup({ foodProductByBarcode: { product: { id: 'late' } } }) })
+  assert.equal(push.mock.calls.length, 0)
+  fireEvent.change(search, { target: { value: '' } })
+  assert.equal(buttonByText(container, 'Look up').disabled, false)
+})
+
 test.each(['frequent', 'existing', 'draft', 'manual'].flatMap((path) =>
   ['dayId', 'dayDate', 'today', 'continuation'].map((dayKey) => [path, dayKey]),
 ))('food-first %s journey opens the details form with %s', async (path, dayKey) => {

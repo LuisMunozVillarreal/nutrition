@@ -47,6 +47,11 @@ Feature: Reach every column without widening the page
       | recipes/1    | 320   |
       | recipes/1    | 360   |
 
+  Scenario: Read a full diary entry without swiping sideways
+    Given the layout fixture for "intakes" at 320 pixels
+    Then the list should stay within the page
+    And all meal fields should fit with their labels
+
   Scenario Outline: Keep the desktop list layout
     Given the layout fixture for "<route>" at 1440 pixels
     Then the list should stay within the page
@@ -54,6 +59,7 @@ Feature: Reach every column without widening the page
 
     Examples:
       | route        |
+      | intakes      |
       | products     |
       | recipes      |
       | cupboard     |

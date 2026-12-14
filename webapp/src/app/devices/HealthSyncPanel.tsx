@@ -106,7 +106,7 @@ export default function HealthSyncPanel() {
     <section className="glass-card rounded-xl p-5 mb-6" aria-labelledby="health-sync-title">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-2xl">
-          <h2 id="health-sync-title" className="text-lg font-semibold text-white">
+          <h2 id="health-sync-title" className="text-lg font-semibold text-foreground">
             Android companion
           </h2>
           <p className="mt-1 text-sm text-slate-400">
@@ -125,11 +125,11 @@ export default function HealthSyncPanel() {
       </div>
 
       {pairing && (
-        <div className="mt-4 rounded-lg border border-violet-500/30 bg-violet-500/10 p-4">
-          <p className="text-xs font-semibold uppercase tracking-wider text-violet-300">
+        <div className="mt-4 rounded-lg border border-[var(--line)] bg-[var(--soft)] p-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
             One-time pairing code
           </p>
-          <p className="mt-1 font-mono text-3xl tracking-[0.25em] text-white" data-testid="pairing-code">
+          <p className="mt-1 font-mono text-3xl tracking-[0.25em] text-foreground" data-testid="pairing-code">
             {pairing.code}
           </p>
           <p className="mt-2 text-xs text-slate-400">
