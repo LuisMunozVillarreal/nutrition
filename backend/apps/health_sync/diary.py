@@ -62,16 +62,14 @@ def _food(serving: Serving) -> dict[str, Any]:
 
 
 def _entry(
-    item: Intake, day: str, foods: dict[str, dict[str, Any]]
+    item: Intake, day: str, food: dict[str, Any] | None, label: str
 ) -> dict[str, Any]:
     """Report the logged snapshot, even after the catalogue changes."""
-    food = foods.get(str(item.food_id))
     quantity = item.num_servings or 1
     if food is None:
         food = {
             "id": "",
             "name": "Custom entry",
-            "serving": "1 serving",
             "barcode": "",
             "recipe": False,
         }
@@ -82,6 +80,7 @@ def _entry(
         "meal": item.meal,
         "food": {
             **food,
+            "serving": label,
             **{
                 key: float(getattr(item, field) / quantity)
                 for key, field in MACROS.items()
@@ -96,14 +95,19 @@ def _snapshot(user: User, target: date) -> dict[str, Any]:
     dates = {target + timedelta(days=i) for i in range(-7, 8)}
     today = timezone.localdate()
     dates.update((today, today - timedelta(days=1)))
-    foods = {
-        str(s.pk): _food(s)
-        for s in Serving.visible_to(user.pk)
+    foods = {}
+    personal_labels = {}
+    for serving in (
+        Serving.visible_to(user.pk)
         .select_related(
             "food__foodproduct", "food__recipe", "food__personalfood"
         )
         .order_by("food__name", "pk")
-    }
+    ):
+        foods[serving.pk] = _food(serving)
+        # Intakes store nutrient totals but not the original catalogue size.
+        if hasattr(serving.food, "personalfood"):
+            personal_labels[serving.pk] = foods[serving.pk]["serving"]
     days: dict[str, dict[str, Any]] = {
         value.isoformat(): {
             "date": value.isoformat(),
@@ -141,7 +145,10 @@ def _snapshot(user: User, target: date) -> dict[str, Any]:
     )
     for item in items:
         key = item.day.day.isoformat()
-        days[key]["entries"].append(_entry(item, key, foods))
+        label = personal_labels.get(item.food_id, "1 logged portion")
+        days[key]["entries"].append(
+            _entry(item, key, foods.get(item.food_id), label)
+        )
     measurements = Measurement.objects.filter(user=user).order_by(
         "-created_at", "-pk"
     )[:90]
@@ -152,6 +159,7 @@ def _snapshot(user: User, target: date) -> dict[str, Any]:
         "measurements": [
             {
                 "date": timezone.localdate(row.created_at).isoformat(),
+                "observedAt": row.created_at.isoformat(),
                 "weight": float(row.weight),
                 "bodyFat": (
                     float(row.body_fat_perc)

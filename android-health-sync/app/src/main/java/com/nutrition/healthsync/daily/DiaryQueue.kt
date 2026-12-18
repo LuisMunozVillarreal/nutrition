@@ -1,5 +1,8 @@
 package com.nutrition.healthsync.daily
 
+import java.time.DateTimeException
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.UUID
 import kotlinx.serialization.Serializable
 
@@ -140,7 +143,16 @@ internal data class DiaryQueue(
         // A source identifies the basis of a copy only until its own ID exists.
         fun Entry.assigned() = copy(id = receipt.id, revision = receipt.revision, sourceId = "", sourceRevision = "")
         val accepted = change.copy(entry = change.entry?.assigned())
-        fun Mutation.rebase() = if (localId == change.localId) copy(entry = entry?.assigned()) else this
+        fun Mutation.rebase(): Mutation {
+            if (localId == change.localId) return copy(entry = entry?.assigned())
+            // A copy has its own request ID. Only advance its exact source version,
+            // never a stale revision or a similarly numbered measurement.
+            if (change.action == "save" && expected.isNotEmpty() && entry?.sourceId == expected &&
+                entry.sourceRevision == change.entry?.revision) {
+                return copy(entry = entry.copy(sourceRevision = receipt.revision))
+            }
+            return this
+        }
         val remaining = pending.drop(1).map { it.rebase() }
         val rebased = holds.mapValues { (_, hold) -> hold.copy(previous = hold.previous?.rebase()) }
         return copy(base = base.applyChange(accepted), pending = remaining, started = null, holds = rebased,
@@ -176,17 +188,27 @@ internal data class DiaryQueue(
         return copy(base = snapshot.copy(days = snapshot.days + outside), dirtyDates = dirty)
     }
 
-    private fun projected(): Snapshot {
+    private fun projected(zone: ZoneId): Snapshot {
         val changes = conflicts.flatMap { it.changes } + pending
         val provisional = dirtyDates + changes.flatMap { base.affected(it) }
         val result = changes.fold(base) { snapshot, change -> snapshot.applyChange(change) }
-        return result.copy(days = result.days.map {
+        // Localize only the displayed day, not the idempotent request payload.
+        val history = result.measurements.map { value ->
+            if (value.observedAt.isBlank()) return@map value
+            try {
+                val local = OffsetDateTime.parse(value.observedAt).atZoneSameInstant(zone).toLocalDate()
+                value.copy(date = local.toString())
+            } catch (_: DateTimeException) {
+                value
+            }
+        }
+        return result.copy(measurements = history, days = result.days.map {
             if (it.date !in provisional) it else it.copy(goal = null, proteinGoal = null, carbsGoal = null, fatGoal = null)
         })
     }
 
-    fun state() = DiaryState(
-        snapshot = projected(),
+    fun state(zone: ZoneId = ZoneId.systemDefault()) = DiaryState(
+        snapshot = projected(zone),
         favourites = favourites,
         pending = pending.size,
         problems = conflicts.map { it.message() },

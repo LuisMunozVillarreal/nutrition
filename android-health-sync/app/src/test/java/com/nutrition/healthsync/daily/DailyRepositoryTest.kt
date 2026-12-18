@@ -374,6 +374,154 @@ class DailyRepositoryTest {
         it.javaClass.getDeclaredField("api").apply { isAccessible = true }.set(it, api)
     }
 
+    private fun withWork(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(context,
+            androidx.work.Configuration.Builder().setExecutor(androidx.work.testing.SynchronousExecutor()).build())
+        try {
+            runBlocking(block = block)
+        } finally {
+            androidx.work.testing.WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
+    private fun identity(body: JsonObject, account: String = snapshot.account): Pair<Int, String> {
+        assertEquals("snapshot", body.getValue("action").jsonPrimitive.content)
+        val day = Day(body.getValue("date").jsonPrimitive.content)
+        return 200 to json.encodeToString(Snapshot(account, days = listOf(day)))
+    }
+
+    @Test fun `Settings disconnect after reauthorization discards only the verified archive without replay`() = withWork {
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(entry))
+        credentials.save(pairing.copy(baseUrl = "https://other.example.com", refreshToken = "b".repeat(43)))
+        repo.refresh(date)
+        repo.save(listOf(entry.copy(quantity = 2.0)))
+        credentials.save(pairing.copy(refreshToken = "c".repeat(43)))
+        serve = { identity(it, "8") }
+        repo.refresh(date)
+        repo.save(listOf(entry.copy(quantity = 3.0)))
+        val retained = DiaryDisk(context).read().accounts.take(2)
+
+        credentials.save(pairing.copy(refreshToken = "d".repeat(43)))
+        calls.clear()
+        serve = { if (it["refresh_token"] != null) 200 to "{}" else identity(it) }
+        coordinator().disconnect()
+        assertNull(credentials.load())
+        assertEquals(retained, DiaryDisk(context).read().accounts)
+        assertEquals(listOf("snapshot", null), calls.map { it["action"]?.jsonPrimitive?.content })
+        assertEquals("d".repeat(43), calls.last().getValue("refresh_token").jsonPrimitive.content)
+        assertTrue(androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(DiarySyncWorker.NAME)
+            .first().isEmpty())
+
+        credentials.save(pairing.copy(refreshToken = "e".repeat(43)))
+        repository().refresh(date)
+        assertTrue(calls.none { it["entry"] != null })
+    }
+
+    @Test fun `verification rotates a stale grant and keeps edits blocked through a failed revoke and retry`() = withWork {
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(entry))
+        val saved = DiaryDisk(context).read().accounts
+        credentials.save(pairing.copy(refreshToken = "f".repeat(43), accessExpiresAt = 0))
+        calls.clear()
+        serve = { body ->
+            when {
+                body["grant_type"] != null -> 200 to """{"access_token":"nhs_renewed","refresh_token":${body["next_refresh_token"]},"expires_in":900,"token_type":"Bearer","scope":"health-sync:steps"}"""
+                body["refresh_token"] != null -> 503 to "{}"
+                else -> identity(body)
+            }
+        }
+        assertTrue(runCatching { coordinator().disconnect() }.isFailure)
+        val active = credentials.load()!!
+        assertEquals("nhs_renewed", active.token)
+        assertEquals(active.refreshToken, calls.last().getValue("refresh_token").jsonPrimitive.content)
+        val cache = DiaryDisk(context).read()
+        assertEquals(saved, cache.accounts)
+        assertNull(cache.current(active))
+        assertNotNull(cache.bound(active))
+        calls.clear()
+        serve = { 200 to "{}" }
+        repository().syncPending()
+        coordinator().disconnect()
+        assertEquals(active.refreshToken, calls.single().getValue("refresh_token").jsonPrimitive.content)
+        assertTrue(DiaryDisk(context).read().accounts.isEmpty())
+        assertNull(credentials.load())
+    }
+
+    @Test fun `legacy pairing and unrelated accounts cannot wipe a previous diary`() = withWork {
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(entry))
+        val saved = DiaryDisk(context).read().accounts
+        calls.clear()
+        credentials.save(pairing.copy(refreshToken = null))
+        coordinator().disconnect()
+        assertNull(credentials.load())
+        assertTrue(calls.isEmpty())
+        assertEquals(saved, DiaryDisk(context).read().accounts)
+
+        credentials.save(pairing.copy(refreshToken = "f".repeat(43)))
+        serve = { if (it["refresh_token"] != null) 200 to "{}" else identity(it, "8") }
+        coordinator().disconnect()
+        assertNull(credentials.load())
+        assertEquals(saved, DiaryDisk(context).read().accounts)
+    }
+
+    @Test fun `unverified diary never allows revoke or local disconnect`() = withWork {
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(entry))
+        val archive = DiaryDisk(context).read()
+        val grant = pairing.copy(refreshToken = "f".repeat(43))
+        credentials.save(grant)
+        calls.clear()
+        for (response in listOf(403 to "{}", 503 to "{}", 200 to "{}", 200 to """{"account":"7"}""")) {
+            serve = { response }
+            assertTrue(runCatching { coordinator().disconnect() }.isFailure)
+            assertTrue(runCatching { repository().disconnect() }.isFailure)
+            assertEquals(grant, credentials.load())
+            assertEquals(archive, DiaryDisk(context).read())
+        }
+        assertTrue(calls.isNotEmpty() && calls.all { it["action"]?.jsonPrimitive?.content == "snapshot" })
+        calls.clear()
+        credentials.save(grant.copy(signInRequired = true))
+        assertTrue(runCatching { coordinator().disconnect() }.isFailure)
+        assertTrue(calls.isEmpty())
+        assertEquals(archive, DiaryDisk(context).read())
+    }
+
+    @Test fun `cancelled identity check cannot revoke or bind the new grant`() = withWork {
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(entry))
+        val archive = DiaryDisk(context).read()
+        val grant = pairing.copy(refreshToken = "f".repeat(43))
+        credentials.save(grant)
+        calls.clear()
+        val checking = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        serve = { body ->
+            if (body["action"] != null) {
+                checking.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+                identity(body)
+            } else 200 to "{}"
+        }
+        val disconnect = async(Dispatchers.IO) { coordinator().disconnect() }
+        try {
+            assertTrue(checking.await(10, TimeUnit.SECONDS))
+            disconnect.cancel()
+        } finally {
+            release.countDown()
+        }
+        disconnect.join()
+        assertEquals(listOf("snapshot"), calls.map { it["action"]?.jsonPrimitive?.content })
+        assertEquals(grant, credentials.load())
+        assertEquals(archive, DiaryDisk(context).read())
+    }
+
     @Test fun `cancelling Settings during revoke clears only the denied account before the next session`() = runBlocking {
         androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(context,
             androidx.work.Configuration.Builder().setExecutor(androidx.work.testing.SynchronousExecutor()).build())
@@ -423,8 +571,10 @@ class DailyRepositoryTest {
         repo.save(listOf(entry))
         val diary = java.io.File(context.noBackupFilesDir, "diary-v1")
         diary.writeBytes(byteArrayOf(1))
+        calls.clear()
         serve = { 200 to "{}" }
         assertTrue(runCatching { coordinator().disconnect() }.isFailure)
+        assertTrue(calls.isEmpty())
         assertEquals(pairing, credentials.load())
         assertTrue(diary.exists())
     }

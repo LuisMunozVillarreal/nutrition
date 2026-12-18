@@ -75,6 +75,47 @@ class MeasurementDialogTest {
             override suspend fun disconnect() = error("Unexpected disconnect")
         }
 
+    @Test fun ownerChangesRemoveHistoryAndDraftEvenWhileStopped() {
+        val saved = mutableListOf<Measure>()
+        val store = fakeStore { saved.add(it) }
+        val controller = Robolectric.buildActivity(AppCompatActivity::class.java)
+        val activity = controller.get()
+        activity.setTheme(R.style.AppTheme)
+        controller.setup()
+        val manager = activity.supportFragmentManager
+        val original = store.state.value
+        try {
+            for (next in listOf(original.copy(origin = "other"), original.copy(snapshot = Snapshot(account = "2")), DiaryState())) {
+                showMeasurements(activity, store)
+                manager.executePendingTransactions()
+                shadowOf(Looper.getMainLooper()).idle()
+                val fragment = manager.findFragmentByTag("measurements") as MeasurementsDialog
+                val dialog = fragment.requireDialog() as AlertDialog
+                val views = dialog.window!!.decorView.allViews
+                val weight = views.filterIsInstance<EditText>().first()
+                weight.setText("72.4")
+                store.state.value = original.copy(pending = 1)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(dialog.isShowing)
+                assertTrue(views.filterIsInstance<TextView>().any { it.text.contains("73.5 kg") })
+                if (!next.signedIn) controller.pause().stop()
+                store.state.value = next
+                if (next.signedIn) dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(saved.isEmpty())
+                assertFalse(dialog.isShowing)
+                assertEquals("", weight.text.toString())
+                assertFalse(views.filterIsInstance<TextView>().any { it.text.contains("73.5 kg") })
+                store.state.value = original
+                if (!next.signedIn) controller.restart().start().resume()
+                shadowOf(Looper.getMainLooper()).idle()
+                assertNull(manager.findFragmentByTag("measurements"))
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun invalidReadingStaysOpenAndOnlyValidReadingIsSaved() {
         val saved = mutableListOf<Measure>()
         val store = fakeStore { saved.add(it) }
@@ -102,12 +143,7 @@ class MeasurementDialogTest {
             assertTrue(saved.isEmpty())
             assertTrue(dialog.isShowing)
             fields[1].setText("18.1")
-            val original = store.state.value
-            store.state.value = original.copy(snapshot = Snapshot(account = "2"))
-            save.performClick()
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(saved.isEmpty())
-            store.state.value = original
+            store.state.value = store.state.value.copy(pending = 1)
             save.performClick()
             shadowOf(Looper.getMainLooper()).idle()
             val reading = saved.single()

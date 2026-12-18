@@ -32,6 +32,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 open class DailyActivity : AppCompatActivity() {
@@ -406,7 +407,8 @@ open class DailyActivity : AppCompatActivity() {
     }
 
     private fun confirm(current: DiaryState, index: Int) {
-        MaterialAlertDialogBuilder(this)
+        if (state.ownerKey != current.ownerKey) return
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.daily_home_confirm_discard)
             .setMessage(current.problems[index])
             .setNegativeButton(android.R.string.cancel, null)
@@ -419,6 +421,14 @@ open class DailyActivity : AppCompatActivity() {
                     store.discardConflict(index)
                 }
             }.show()
+        val watch = lifecycleScope.launch {
+            try {
+                store.state.first { it.ownerKey != current.ownerKey }
+            } finally {
+                dialog.dismiss()
+            }
+        }
+        dialog.setOnDismissListener { watch.cancel() }
     }
 
     private fun change(block: suspend () -> Unit) {

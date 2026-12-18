@@ -38,7 +38,7 @@ class MealEditorUiTest {
         override fun onCreate(savedInstanceState: Bundle?) {
             setTheme(R.style.AppTheme)
             super.onCreate(savedInstanceState)
-            val capture = FoodCapture(this) { uri ->
+            val capture = FoodCapture(this, scanner = { CompletableDeferred<String?>().also(scans::add) }) { uri ->
                 val text = if (uri.lastPathSegment == "front") "Oat Drink" else {
                     reading.await()
                     "Per 100 ml\nEnergy 42 kcal\nProtein 2 g\nFat 0 g"
@@ -50,6 +50,7 @@ class MealEditorUiTest {
         companion object {
             lateinit var currentStore: DiaryStore
             lateinit var reading: CompletableDeferred<Unit>
+            val scans = mutableListOf<CompletableDeferred<String?>>()
             val dates = mutableListOf<String>()
         }
     }
@@ -66,6 +67,7 @@ class MealEditorUiTest {
 
     @Before fun start() {
         dates.clear()
+        Host.scans.clear()
         Host.currentStore = store
         Host.reading = CompletableDeferred()
         host.create().start().resume().visible()
@@ -233,7 +235,8 @@ class MealEditorUiTest {
     @Test fun `copy keeps duplicate servings and submits one batch of new entries`() {
         val second = entry.copy(id = "b", revision = "v2", quantity = 3.0)
         val provisional = entry.copy(id = "local:pending", revision = "", food = oats.copy(id = ""))
-        val source = Day(day, entries = listOf(entry, second, provisional, entry.copy(id = "c", meal = "snack")))
+        val pendingCopy = provisional.copy(id = "local:copy", sourceId = "z", sourceRevision = "v3")
+        val source = Day(day, entries = listOf(entry, second, provisional, pendingCopy, entry.copy(id = "c", meal = "snack")))
         store.state.value = store.state.value.copy(snapshot = store.state.value.snapshot.copy(days = listOf(source)))
         editor.copy("2026-11-01", "breakfast")
         field("Servings").setText("0.7")
@@ -245,6 +248,7 @@ class MealEditorUiTest {
             first.copy(sourceId = "a", sourceRevision = "v1"),
             first.copy(sourceId = "b", sourceRevision = "v2", quantity = 3.0),
             first.copy(food = provisional.food, quantity = 1.5),
+            first.copy(food = pendingCopy.food, quantity = 1.5, sourceId = "z", sourceRevision = "v3"),
         ), store.saved.single())
         assertEquals(listOf(target), dates)
     }
@@ -295,6 +299,130 @@ class MealEditorUiTest {
         assertEquals(listOf("00123457"), store.codes)
         tap("Log food")
         assertEquals(oats, store.saved.single().single().food)
+    }
+
+    @Test fun `scanner result after rotation starts one lookup for the original date and meal`() {
+        editor.open(day, "snack")
+        tap("Scan barcode")
+        host.recreate()
+        Host.scans.single().complete("00123457")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("00123457"), store.codes)
+        host.recreate()
+        store.result.complete(oats)
+        shadowOf(Looper.getMainLooper()).idle()
+        tap("Log food")
+        assertEquals(entry.copy(id = "", revision = "", meal = "snack"), store.saved.single().single())
+        assertEquals(listOf("00123457"), store.codes)
+        assertEquals(1, Host.scans.size)
+    }
+
+    @Test fun `new scanner result while paused survives rotation instead of reviving the previous lookup`() {
+        editor.lookup(day, "snack", "00123457")
+        editor.scan(day, "dinner")
+        host.pause()
+        Host.scans.single().complete("96385074")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("00123457"), store.codes)
+        host.recreate().resume()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("00123457", "96385074"), store.codes)
+        assertTrue(store.stoppedLookup)
+        store.result.complete(oats)
+        shadowOf(Looper.getMainLooper()).idle()
+        tap("Log food")
+        assertEquals("dinner", store.saved.single().single().meal)
+    }
+
+    @Test fun `a scanner shortcut over an open review is still delivered after rotation`() {
+        editor.review(day, "snack", LabelDraft("Rice"))
+        editor.scan(day, "dinner")
+        host.recreate()
+        Host.scans.single().complete("00123457")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("00123457"), store.codes)
+    }
+
+    @Test fun `scanner cancellation after rotation never opens manual fallback or lookup`() {
+        editor.scan(day, "lunch")
+        host.recreate()
+        Host.scans.single().cancel()
+        shadowOf(Looper.getMainLooper()).idle()
+        host.recreate()
+        assertTrue(ShadowDialog.getLatestDialog()?.isShowing != true)
+        assertTrue(store.codes.isEmpty())
+        assertEquals(1, Host.scans.size)
+    }
+
+    @Test fun `scanner cannot cross accounts or replace a newer form after rotation`() {
+        editor.scan(day, "lunch")
+        host.recreate()
+        val original = store.state.value
+        store.state.value = original.copy(snapshot = Snapshot("other"))
+        shadowOf(Looper.getMainLooper()).idle()
+        store.state.value = original
+        Host.scans.single().complete("00123457")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(store.codes.isEmpty())
+        editor.scan(day, "lunch")
+        host.recreate()
+        editor.pick(day, oats, "snack")
+        Host.scans.last().complete("00123457")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(store.codes.isEmpty())
+        tap("Log food")
+        assertEquals("snack", store.saved.single().single().meal)
+    }
+
+    @Test fun `scanner failure after rotation allows manual lookup on the new activity`() {
+        editor.scan(day, "lunch")
+        host.recreate()
+        Host.scans.single().complete(null)
+        shadowOf(Looper.getMainLooper()).idle()
+        field("Barcode").setText("00123457")
+        host.recreate()
+        shadowOf(Looper.getMainLooper()).idle()
+        tap("Look up")
+        assertEquals(listOf("00123457"), store.codes)
+        tap("Cancel")
+        host.recreate()
+        assertFalse(dialog.isShowing)
+        assertTrue(store.stoppedLookup)
+    }
+
+    @Test fun `recreating during lookup joins a single request and delivers the original destination once`() {
+        editor.lookup(day, "dinner", "0042100005264")
+        host.recreate()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(dialog.isShowing)
+        assertFalse(store.stoppedLookup)
+        store.result.complete(oats.copy(id = ""))
+        shadowOf(Looper.getMainLooper()).idle()
+        host.recreate()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("042100005264"), store.codes)
+        tap("Create and log")
+        assertEquals(Entry(date = day, meal = "dinner", food = oats.copy(id = "", barcode = "042100005264")),
+            store.saved.single().single())
+        host.recreate()
+        assertFalse(dialog.isShowing)
+    }
+
+    @Test fun `recreated lookup cancels permanently on origin change`() {
+        editor.lookup(day, "dinner", "00123457")
+        host.recreate()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(dialog.isShowing)
+        val original = store.state.value
+        store.state.value = original.copy(origin = "other")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(store.stoppedLookup)
+        store.state.value = original
+        store.result.complete(oats)
+        host.recreate()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(dialog.isShowing)
+        assertEquals(listOf("00123457"), store.codes)
     }
 
     @Test fun `cancelling lookup ignores a late match`() {
@@ -386,6 +514,20 @@ class MealEditorUiTest {
         tap("Cancel")
         assertTrue(store.stoppedLookup)
         assertTrue(store.saved.isEmpty())
+    }
+
+    @Test fun `review normalizes pasted spaces and blocks nonprintable label characters before queuing`() {
+        editor.review(day, "lunch", LabelDraft("Oat\u00a0drink 🥛", "", "100\u202fml", 42.0, 2.0, 8.0, 0.0))
+        for (bad in listOf("\u200b", "\u2028", "\u2029", "\ue000", "\u0378", "\uD834\uDD73")) {
+            field("Serving size").setText("100${bad}ml")
+            tap("Create and log")
+            assertTrue(store.saved.isEmpty())
+        }
+        field("Serving size").setText("100\u202fml")
+        tap("Create and log")
+        val food = store.saved.single().single().food
+        assertEquals("Oat drink 🥛", food.name)
+        assertEquals("100 ml", food.serving)
     }
 
     @Test fun `manual food rejects oversized labels without submitting to offline queue`() {

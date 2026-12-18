@@ -346,12 +346,40 @@ class DailyHomeActivityTest {
             store.state.value = store.state.value.copy(problems = listOf("Lunch was edited elsewhere"))
             nav().selectedItemId = R.id.daily_home_settings
             tap("Discard local change")
+            val dialog = ShadowDialog.getLatestDialog()
+            assertTrue(dialog.isShowing)
             store.state.value = store.state.value.copy(origin = "other")
             idle()
-            ShadowDialog.getLatestDialog().findViewById<View>(android.R.id.button1).performClick()
+            assertFalse(dialog.isShowing)
+            dialog.findViewById<View>(android.R.id.button1).performClick()
             idle()
             assertTrue(store.discarded.isEmpty())
         }
+    }
+
+    @Test
+    fun `background sign out removes an open discard prompt even when the owner returns`() {
+        val controller = Robolectric.buildActivity(Host::class.java).setup()
+        with(controller.get()) {
+            val original = store.state.value.copy(problems = listOf("Lunch was edited elsewhere"))
+            store.state.value = original
+            nav().selectedItemId = R.id.daily_home_settings
+            tap("Discard local change")
+            val dialog = ShadowDialog.getLatestDialog()
+            store.state.value = original.copy(pending = 2)
+            idle()
+            assertTrue(dialog.isShowing)
+            controller.pause().stop()
+            store.state.value = DiaryState()
+            idle()
+            assertFalse(dialog.isShowing)
+            store.state.value = original
+            controller.restart().start().resume()
+            idle()
+            assertFalse(dialog.isShowing)
+            assertTrue(store.discarded.isEmpty())
+        }
+        controller.pause().stop().destroy()
     }
 
     @Test

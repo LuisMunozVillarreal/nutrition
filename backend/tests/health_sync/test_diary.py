@@ -172,9 +172,12 @@ def test_snapshot_only_reads_owned_calendar_and_shared_servings(
     assert lunch["id"] == str(item.pk)
     assert lunch["revision"] and lunch["date"] == DATE
     assert lunch["meal"] == "lunch" and lunch["quantity"] == 2
-    assert lunch["food"] == foods[str(serving.pk)]
+    assert lunch["food"] == dict(
+        foods[str(serving.pk)], serving="1 logged portion"
+    )
     assert snack["id"] == str(manual.pk)
     assert snack["quantity"] == 2
+    assert snack["food"]["serving"] == "1 logged portion"
     assert snack["food"]["kcal"] == 30
     assert snack["food"]["kcal"] * snack["quantity"] == 60
     yesterday = _day(result, "2023-01-08")
@@ -260,10 +263,43 @@ def test_measure_replay_backdate_and_isolation(client, account, user_factory):
     assert history[0].calculation_body_fat_perc is None
     assert history[2].calculation_body_fat_perc == Decimal("21.2")
     assert _send(client, token).json()["measurements"] == [
-        {"date": "2023-01-10", "weight": 70, "bodyFat": None},
-        {"date": DATE, "weight": 72.4, "bodyFat": 21.2},
-        {"date": "2023-01-08", "weight": 70, "bodyFat": None},
+        {
+            "date": "2023-01-10",
+            "observedAt": history[2].created_at.isoformat(),
+            "weight": 70,
+            "bodyFat": None,
+        },
+        {
+            "date": DATE,
+            "observedAt": history[1].created_at.isoformat(),
+            "weight": 72.4,
+            "bodyFat": 21.2,
+        },
+        {
+            "date": "2023-01-08",
+            "observedAt": history[0].created_at.isoformat(),
+            "weight": 70,
+            "bodyFat": None,
+        },
     ]
+
+
+def test_snapshot_preserves_measurement_instant_across_midnight(
+    client, account
+):
+    """Return the instant even when the server sees the previous day."""
+    user, token = account
+    reading = {
+        "date": DATE,
+        "observedAt": f"{DATE}T00:15:00.123456+02:00",
+        "weight": 72,
+    }
+    request = _change(user, "measure", measurement=reading)
+    assert _send(client, token, request).status_code == 200
+    with timezone.override("UTC"):
+        row = _send(client, token).json()["measurements"][0]
+    assert row["date"] == "2023-01-08"
+    assert row["observedAt"] == "2023-01-08T22:15:00.123456+00:00"
 
 
 def test_measure_uses_observation_not_upload_time(client, account):
@@ -371,6 +407,30 @@ def test_entries_follow_creation_not_meal_order(client, account, day_factory):
         assert _send(client, token, request).status_code == 200
     entries = _day(_send(client, token).json())["entries"]
     assert [item["quantity"] for item in entries] == [2, 1.5]
+
+
+def test_snapshot_separates_logged_portion_from_changed_serving(
+    client, account, day_factory, food_product_factory
+):
+    """Keep historical nutrients separate from the current catalogue amount."""
+    user, token = account
+    day = day_factory(plan__user=user)
+    product = food_product_factory()
+    serving = product.servings.get(serving_size=100, serving_unit="g")
+    Intake.objects.create(day=day, food=serving, meal="lunch", num_servings=2)
+    product.servings.filter(pk=serving.pk).update(
+        serving_size=50, energy_kcal=53
+    )
+
+    snapshot = _send(client, token).json()
+    entry = _day(snapshot)["entries"][0]
+    foods = {food["id"]: food for food in snapshot["foods"]}
+    current = foods[str(serving.pk)]
+    assert current["serving"] == "50 g" and current["kcal"] == 53
+    assert entry["food"]["serving"] == "1 logged portion"
+    assert entry["food"]["kcal"] * entry["quantity"] == 212
+    assert _send(client, token, _save(user, current)).status_code == 200
+    assert Intake.objects.latest("pk").energy_kcal == 106
 
 
 @pytest.fixture(params=["manual", "catalogue"])
@@ -524,6 +584,7 @@ def test_save_edit_move_delete_and_replay(
     assert item.food == recipe
     assert item.energy_kcal == 2 * recipe.energy_kcal
     entry = _day(_send(client, token).json())["entries"][0]
+    assert entry["food"]["serving"] == "1 logged portion"
     assert saved.json() == {"id": entry["id"], "revision": entry["revision"]}
     change = _change(
         user, entry=dict(entry, meal="snack", date="2023-01-10", quantity=1.5)
@@ -569,6 +630,7 @@ def test_draft_is_private_and_web_backed(client, account, day_factory):
     snapshot = _send(client, token).json()
     food = dict(DRAFT, id=str(item.food_id), recipe=False)
     assert snapshot["foods"] == [food]
+    assert _day(snapshot)["entries"][0]["food"] == food
     other_token = _tokens(client, other)["access_token"]
     foreign = _send(client, other_token).json()
     assert not foreign["foods"] and not _day(foreign)["entries"]
