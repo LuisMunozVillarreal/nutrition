@@ -32,7 +32,6 @@ from apps.health_sync.views import (
     UPLOAD_WINDOW_SECONDS,
     _device_from_request,
     _device_upload_rate_limited,
-    _json_body,
     _upload_ip_rate_limited,
 )
 from apps.measurements.models import Measurement
@@ -247,6 +246,9 @@ def diary(request: HttpRequest) -> JsonResponse:
 
 def _dispatch(request: HttpRequest, device: HealthSyncDevice) -> JsonResponse:
     """Route an authorized request and redact database and validation errors."""
+    # Lazy URL loading must not pin a temporarily replaced upload parser.
+    from apps.health_sync.views import _json_body
+
     try:
         payload = _json_body(request)
         if not isinstance(payload, dict):
