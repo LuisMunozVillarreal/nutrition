@@ -177,6 +177,21 @@ def _entry_day(
         return ensure_day(user, when, source_plan_id=source_plan_id)
 
 
+def _locked_destination(
+    user: User, using: str, target: int, original: int | None = None
+) -> Day:
+    """Recheck the destination owner under the combined plan and day locks."""
+    day_ids = (target,) if original is None else (original, target)
+    locks = lock_plan_aggregate_rows(using=using, day_ids=day_ids)
+    try:
+        day = locks.days_by_pk[target]
+        if day.plan.user_id != user.pk:
+            raise DiaryConflict
+        return day
+    finally:
+        locks.clear_markers()
+
+
 def _locked_item(
     user: User, data: dict[str, Any], when: date | None, using: str
 ) -> tuple[Intake, Day]:
@@ -188,14 +203,11 @@ def _locked_item(
     # the intake, reject it below rather than locking a third plan out of order.
     original, plan_id = items.values_list("day_id", "day__plan_id").get()
     target = original if when is None else _entry_day(user, when, plan_id).pk
-    locks = lock_plan_aggregate_rows(using=using, day_ids=(original, target))
-    try:
-        item = items.select_for_update(of=("self",)).get(day_id=original)
-        if item.updated_at.isoformat() != data["revision"]:
-            raise DiaryConflict
-        return item, locks.days_by_pk[target]
-    finally:
-        locks.clear_markers()
+    day = _locked_destination(user, using, target, original)
+    item = items.select_for_update(of=("self",)).get(day_id=original)
+    if item.updated_at.isoformat() != data["revision"]:
+        raise DiaryConflict
+    return item, day
 
 
 def _entry_basis(
@@ -218,7 +230,7 @@ def _entry_basis(
             user, {"id": source_id, "revision": revision}, when, using
         )
         return Intake(food_id=source.food_id), source, day
-    day = _entry_day(user, when)
+    day = _locked_destination(user, using, _entry_day(user, when).pk)
     serving = _serving(user, data["food"])
     return Intake(food=serving), serving, day
 

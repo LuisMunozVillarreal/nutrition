@@ -7,16 +7,17 @@ from typing import Any, Dict
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.options import BaseModelAdmin
-from django.db.models import Q, QuerySet
+from django.db.models import F, Q, QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
-from apps.foods.models import Serving
+from apps.foods.models import CupboardItemConsumption, Serving
 from apps.foods.signals.handlers.cupboard import (
     CupboardItemConsumptionTooBigError,
 )
 from apps.libs.admin import round_field
 
 from ..models import Day, Intake, IntakePicture
+from ..models.intake import IntakeCascadeDeletionMixin
 
 
 class IntakePictureInline(admin.TabularInline):
@@ -149,6 +150,30 @@ class IntakeAdmin(IntakeAccessMixin, admin.ModelAdmin):
         "protein_g",
         "created_at",
     ]
+
+    def has_delete_permission(
+        self, request: HttpRequest, obj: Intake | None = None
+    ) -> bool:
+        """Reject invalid calendar selections before admin logs deletions.
+
+        Args:
+            request: Admin request for the root of the cascade.
+            obj: Intake visited by Django's deletion preview, if any.
+
+        Returns:
+            Whether this deletion can proceed to the locked model check.
+        """
+        view = getattr(request.resolver_match, "func", None)
+        root = getattr(view, "model_admin", self).model
+        if (
+            obj is not None
+            and issubclass(root, (Intake, IntakeCascadeDeletionMixin))
+            and CupboardItemConsumption.objects.filter(intake=obj)
+            .exclude(item__owner_id=F("intake__day__plan__user_id"))
+            .exists()
+        ):
+            return False
+        return super().has_delete_permission(request, obj)
 
     def get_changeform_initial_data(self, request: HttpRequest) -> Dict:
         """Get initial data for the change form.

@@ -28,6 +28,10 @@ from apps.foods.models.units import (
 )
 from apps.libs.utils import round_no_trailing_zeros
 from apps.plans.models import Intake
+from apps.plans.models.intake import (
+    IntakeCascadeDeletionMixin,
+    PurchaseOwnershipError,
+)
 
 CONTEXTUAL_UNITS = {UNIT_CONTAINER, UNIT_SERVING, UNIT_UNIT}
 
@@ -465,18 +469,25 @@ def lock_cupboard_item_before_deletion(
         kwargs (Any): keyword arguments.
 
     Raises:
-        ValidationError: If the deleted intake links to another user's stock.
+        PurchaseOwnershipError: If the intake links to another user's stock.
     """
     cupboard_item = _lock_cupboard_item(instance, using)
+    # Django supplies the root model instance or queryset, not the intake
+    # reached by a calendar cascade. Inventory and account deletes are not
+    # diary operations and must still be able to remove their own links.
+    origin = kwargs.get("origin")
+    root = (
+        origin.model if isinstance(origin, models.QuerySet) else type(origin)
+    )
     if (
-        isinstance(kwargs.get("origin"), Intake)
+        issubclass(root, (Intake, IntakeCascadeDeletionMixin))
         and not Intake.objects.using(using)
         .filter(
             pk=instance.intake_id, day__plan__user_id=cupboard_item.owner_id
         )
         .exists()
     ):
-        raise ValidationError("Cupboard item not found")
+        raise PurchaseOwnershipError("Cupboard item not found")
     _reconcile_manual_consumed_perc(cupboard_item)
 
 
