@@ -6,6 +6,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
@@ -14,24 +15,29 @@ import com.google.android.material.textfield.TextInputLayout
 import com.nutrition.healthsync.R
 
 /** Keep the input and keyboard in place as the catalogue and favourites change. */
-internal class DailyHomeFoods {
+internal class DailyHomeFoods(val ownerKey: String, saved: Bundle? = null) {
     private var filter = FoodList.ALL
     private var query = ""
     private var limit = PAGE
+    private lateinit var logDate: TextView
     private lateinit var results: LinearLayout
     private lateinit var picker: MealPicker
     private lateinit var favourites: Set<String>
     private lateinit var onPick: (Food) -> Unit
     private lateinit var onFavourite: (Food) -> Unit
 
-    fun save(out: Bundle) {
-        out.putString("food_filter", filter.name)
-        out.putString("food_query", query)
+    init {
+        if (ownerKey.isNotEmpty() && saved?.getString("food_owner") == ownerKey) {
+            filter = FoodList.entries.firstOrNull { it.name == saved.getString("food_filter") } ?: FoodList.ALL
+            query = saved.getString("food_query").orEmpty()
+        }
     }
 
-    fun restore(saved: Bundle) {
-        filter = FoodList.entries.firstOrNull { it.name == saved.getString("food_filter") } ?: FoodList.ALL
-        query = saved.getString("food_query").orEmpty()
+    fun save(out: Bundle) {
+        if (ownerKey.isEmpty()) return
+        out.putString("food_owner", ownerKey)
+        out.putString("food_filter", filter.name)
+        out.putString("food_query", query)
     }
 
     fun attachedTo(body: LinearLayout) = ::results.isInitialized && results.parent === body
@@ -45,11 +51,12 @@ internal class DailyHomeFoods {
         row().apply {
             column(expand = true).apply {
                 heading(context.getString(R.string.daily_home_foods))
-                caption(context.getString(R.string.daily_home_log_date, date))
+                logDate = caption("")
             }
             icon(R.drawable.daily_home_scan, context.getString(R.string.daily_home_scan), scan)
         }
         val search = TextInputLayout(context).apply {
+            isSaveFromParentEnabled = false
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             hint = context.getString(R.string.daily_home_search)
             endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
@@ -67,6 +74,7 @@ internal class DailyHomeFoods {
         }
         addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(12) })
         val filters = ChipGroup(context).apply {
+            isSaveFromParentEnabled = false
             isSingleSelection = true
             isSelectionRequired = true
             setChipSpacingVertical(0)
@@ -90,10 +98,11 @@ internal class DailyHomeFoods {
         }
         addView(filters, MATCH_PARENT, WRAP_CONTENT)
         results = panel()
-        update(state)
+        update(state, date)
     }
 
-    fun update(state: DiaryState) {
+    fun update(state: DiaryState, date: String) {
+        logDate.text = logDate.context.getString(R.string.daily_home_log_date, date)
         picker = MealPicker(state)
         favourites = state.favourites
         display()

@@ -21,13 +21,51 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class MeasurementDialogTest {
-    @Test fun invalidReadingStaysOpenAndOnlyValidReadingIsSaved() {
-        val saved = mutableListOf<Measure>()
-        val store = object : DiaryStore {
+    @Test fun retryAfterRecreationReusesThePendingSubmission() {
+        val attempts = mutableListOf<Measure>()
+        val store = fakeStore {
+            attempts.add(it)
+            if (attempts.size == 1) kotlinx.coroutines.awaitCancellation()
+        }
+        val controller = Robolectric.buildActivity(AppCompatActivity::class.java)
+        val activity = controller.get()
+        activity.setTheme(R.style.AppTheme)
+        controller.setup()
+        val manager = activity.supportFragmentManager
+        try {
+            showMeasurements(activity, store)
+            manager.executePendingTransactions()
+            shadowOf(Looper.getMainLooper()).idle()
+            val first = manager.findFragmentByTag("measurements") as MeasurementsDialog
+            val dialog = first.requireDialog() as AlertDialog
+            dialog.window!!.decorView.allViews.filterIsInstance<EditText>().first().setText("70.5")
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, attempts.size)
+            val state = manager.saveFragmentInstanceState(first)
+            first.dismissNow()
+            val restored = MeasurementsDialog().apply {
+                source = store
+                arguments = first.arguments
+                setInitialSavedState(state)
+            }
+            restored.showNow(manager, "measurements")
+            shadowOf(Looper.getMainLooper()).idle()
+            (restored.dialog as? AlertDialog)?.getButton(DialogInterface.BUTTON_POSITIVE)?.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(2, attempts.size)
+            assertTrue(attempts.first().submissionId.isNotBlank())
+            assertEquals(attempts.first(), attempts.last())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun fakeStore(record: suspend (Measure) -> Unit) = object : DiaryStore {
             override val state = MutableStateFlow(DiaryState(signedIn = true, snapshot = Snapshot(
                 account = "1", measurements = listOf(Measure("2026-12-17", 73.5), Measure("2026-12-17", 74.1)),
             )))
-            override suspend fun measure(value: Measure) { saved.add(value) }
+            override suspend fun measure(value: Measure) { record(value) }
             override suspend fun refresh(date: String) = error("Unexpected refresh")
             override suspend fun save(entries: List<Entry>) = error("Unexpected save")
             override suspend fun delete(entry: Entry) = error("Unexpected delete")
@@ -36,6 +74,10 @@ class MeasurementDialogTest {
             override suspend fun discardConflict(index: Int) = error("Unexpected discard")
             override suspend fun disconnect() = error("Unexpected disconnect")
         }
+
+    @Test fun invalidReadingStaysOpenAndOnlyValidReadingIsSaved() {
+        val saved = mutableListOf<Measure>()
+        val store = fakeStore { saved.add(it) }
         val controller = Robolectric.buildActivity(AppCompatActivity::class.java)
         val activity = controller.get()
         activity.setTheme(R.style.AppTheme)
@@ -68,7 +110,11 @@ class MeasurementDialogTest {
             store.state.value = original
             save.performClick()
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(listOf(Measure(LocalDate.now().toString(), 72.4, 18.1)), saved)
+            val reading = saved.single()
+            assertTrue(reading.observedAt.isNotBlank())
+            assertEquals(reading.date, java.time.OffsetDateTime.parse(reading.observedAt).toLocalDate().toString())
+            assertEquals(reading.submissionId, java.util.UUID.fromString(reading.submissionId).toString())
+            assertEquals(Measure(LocalDate.now().toString(), 72.4, 18.1), reading.copy(observedAt = "", submissionId = ""))
             assertFalse(dialog.isShowing)
         } finally {
             controller.pause().stop().destroy()

@@ -17,6 +17,15 @@ internal data class Mutation(
 @Serializable
 internal data class Receipt(val id: String, val revision: String)
 
+private const val UNDO_MS = 10_000L
+private const val TOO_LATE = "This change can no longer be undone. Reopen the meal."
+
+/** Local only. Restore the exact unsent request, never construct a compensating save. */
+@Serializable
+internal data class Undo(val token: String, val until: Long, val previous: Mutation? = null) {
+    fun remaining(now: Long) = (until - now).takeIf { it in 1..UNDO_MS } ?: 0L
+}
+
 @Serializable
 internal data class Rejection(val changes: List<Mutation>, val status: Int) {
     fun message(): String {
@@ -37,11 +46,22 @@ internal data class DiaryQueue(
     val favourites: Set<String> = emptySet(),
     val conflicts: List<Rejection> = emptyList(),
     private val started: String? = null,
+    // A snapshot contains recent measurements, but not their client submission IDs.
+    private val submissions: Map<String, Measure> = emptyMap(),
+    val dirtyDates: Set<String> = emptySet(),
+    private val holds: Map<String, Undo> = emptyMap(),
 ) {
     fun save(entry: Entry) = change(entry, "save")
     fun delete(entry: Entry) = change(entry, "delete")
 
-    private fun change(entry: Entry, action: String): DiaryQueue {
+    fun changeWithUndo(before: Entry, after: Entry?, token: String, now: Long): DiaryQueue {
+        check(before.id.isNotBlank() && (after == null || after.id == before.id && after.revision == before.revision)) {
+            "Reopen the meal before editing."
+        }
+        return change(after ?: before, if (after == null) "delete" else "save", before, Undo(token, now + UNDO_MS))
+    }
+
+    private fun change(entry: Entry, action: String, before: Entry? = null, hold: Undo? = null): DiaryQueue {
         if (entry.id.isEmpty()) {
             check(action == "save" && entry.revision.isEmpty()) { "Reopen the meal before saving." }
             return copy(pending = pending + Mutation(base.account, action, entry = entry))
@@ -51,40 +71,87 @@ internal data class DiaryQueue(
         val existing = previous?.entry ?: base.days.firstNotNullOfOrNull { day ->
             day.entries.find { it.id == entry.id }
         }
-        check(existing != null && previous?.action != "delete" && existing.revision == entry.revision) {
+        check(existing != null && previous?.action != "delete" && existing.revision == entry.revision &&
+            (before == null || existing.copy(id = entry.id) == before)) {
             "This meal changed. Reopen it before editing."
         }
         // Only a never-sent change may be replaced. A timeout may mean the server
         // has already committed the exact payload under this request ID.
-        if (previous != null && previous.requestId != started) {
-            if (action == "delete" && existing.id.isEmpty()) return copy(pending = pending - previous)
-            val replacement = previous.copy(action = action, entry = entry.copy(id = existing.id))
-            return copy(pending = pending.map { if (it == previous) replacement else it })
+        val replaced = previous?.takeUnless { it.requestId == started }
+        val request = replaced?.copy(action = action, entry = entry.copy(id = existing.id))
+            ?: Mutation(base.account, action, entry = entry)
+        val nextHolds = if (hold == null) holds - request.requestId else
+            holds + (request.requestId to hold.copy(previous = replaced))
+        val next = when {
+            replaced == null -> pending + request
+            hold == null && action == "delete" && existing.id.isEmpty() -> pending - replaced
+            else -> pending.map { if (it == replaced) request else it }
         }
-        return copy(pending = pending + Mutation(base.account, action, entry = entry))
+        return copy(pending = next, holds = nextHolds)
     }
 
-    fun measure(value: Measure) = copy(pending = pending + Mutation(base.account, "measure", measurement = value))
+    fun undo(token: String, now: Long): DiaryQueue {
+        val (id, hold) = holds.entries.singleOrNull { it.value.token == token } ?: error(TOO_LATE)
+        check(hold.remaining(now) > 0 && started != id) { TOO_LATE }
+        fun restore(changes: List<Mutation>) = changes.mapNotNull { if (it.requestId == id) hold.previous else it }
+        // An already-started predecessor can be rejected during the grace period.
+        // Keep the rejection but remove just its unsent dependent change.
+        val next = restore(pending)
+        val problems = conflicts.map { it.copy(changes = restore(it.changes)) }
+        check(next != pending || problems != conflicts) { TOO_LATE }
+        return copy(pending = next, conflicts = problems, holds = holds - id)
+    }
 
-    fun begin() = copy(started = pending.first().requestId)
+    fun releaseExpired(now: Long): DiaryQueue {
+        if (holds.isEmpty()) return this
+        val live = holds.filterValues { it.remaining(now) > 0 }
+        // A delete replacing an unsent create is just a local cancellation.
+        return copy(holds = live, pending = pending.filterNot {
+            it.requestId !in live && it.action == "delete" && it.entry?.id == ""
+        })
+    }
+
+    fun delayBeforeSend(now: Long) = holds[pending.firstOrNull()?.requestId]?.remaining(now) ?: 0L
+
+    fun measure(value: Measure): DiaryQueue {
+        val id = value.submissionId.ifBlank { UUID.randomUUID().toString() }
+        val previous = submissions[id] ?: pending.find { it.requestId == id }?.measurement
+        if (previous != null) {
+            check(previous == value) { "Measurement changed. Reopen it before saving." }
+            return this
+        }
+        return copy(
+            pending = pending + Mutation(base.account, "measure", id, measurement = value),
+            submissions = if (value.submissionId.isBlank()) submissions else submissions + (id to value),
+        )
+    }
+
+    fun begin(): DiaryQueue {
+        val head = pending.first()
+        check(head.requestId !in holds && !(head.action == "delete" && head.entry?.id == ""))
+        return copy(started = head.requestId)
+    }
 
     fun acknowledge(change: Mutation, receipt: Receipt): DiaryQueue {
         check(pending.first() == change && started == change.requestId)
         check(receipt.id.isNotBlank() && receipt.revision.isNotBlank())
         val expected = change.entry?.id.orEmpty()
         check(expected.isEmpty() || receipt.id == expected)
-        fun Entry.assigned() = copy(id = receipt.id, revision = receipt.revision)
+        // A source identifies the basis of a copy only until its own ID exists.
+        fun Entry.assigned() = copy(id = receipt.id, revision = receipt.revision, sourceId = "", sourceRevision = "")
         val accepted = change.copy(entry = change.entry?.assigned())
-        val remaining = pending.drop(1).map {
-            if (it.localId == change.localId) it.copy(entry = it.entry?.assigned()) else it
-        }
-        return copy(base = base.applyChange(accepted), pending = remaining, started = null)
+        fun Mutation.rebase() = if (localId == change.localId) copy(entry = entry?.assigned()) else this
+        val remaining = pending.drop(1).map { it.rebase() }
+        val rebased = holds.mapValues { (_, hold) -> hold.copy(previous = hold.previous?.rebase()) }
+        return copy(base = base.applyChange(accepted), pending = remaining, started = null, holds = rebased,
+            dirtyDates = dirtyDates + base.affected(accepted))
     }
 
     fun reject(change: Mutation, status: Int): DiaryQueue {
         check(pending.first() == change && started == change.requestId)
         val (related, remaining) = pending.partition { it.localId == change.localId }
-        return copy(pending = remaining, conflicts = conflicts + Rejection(related, status), started = null)
+        return copy(pending = remaining, conflicts = conflicts + Rejection(related, status), started = null,
+            dirtyDates = dirtyDates + related.flatMap { base.affected(it) })
     }
 
     fun discard(index: Int): DiaryQueue {
@@ -94,17 +161,44 @@ internal data class DiaryQueue(
 
     fun merge(snapshot: Snapshot): DiaryQueue {
         check(snapshot.account == base.account && snapshot.account.isNotBlank())
-        val days = (snapshot.days + base.days).distinctBy { it.date }
-        return copy(base = snapshot.copy(days = days))
+        val covered = snapshot.days.mapTo(mutableSetOf()) { it.date }
+        val incoming = snapshot.days.flatMap { it.entries }.mapTo(mutableSetOf()) { it.id }
+        val dirty = (dirtyDates - covered).toMutableSet()
+        val outside = base.days.filterNot { it.date in covered }.map { day ->
+            // The web diary may have moved an entry into this window. Its old
+            // date was not returned, so fetch that day's recalculated goals too.
+            val kept = day.entries.filterNot { it.id in incoming }
+            if (kept.size == day.entries.size) day else {
+                dirty.add(day.date)
+                day.copy(entries = kept)
+            }
+        }
+        return copy(base = snapshot.copy(days = snapshot.days + outside), dirtyDates = dirty)
+    }
+
+    private fun projected(): Snapshot {
+        val changes = conflicts.flatMap { it.changes } + pending
+        val provisional = dirtyDates + changes.flatMap { base.affected(it) }
+        val result = changes.fold(base) { snapshot, change -> snapshot.applyChange(change) }
+        return result.copy(days = result.days.map {
+            if (it.date !in provisional) it else it.copy(goal = null, proteinGoal = null, carbsGoal = null, fatGoal = null)
+        })
     }
 
     fun state() = DiaryState(
-        snapshot = (conflicts.flatMap { it.changes } + pending).fold(base) { snapshot, change -> snapshot.applyChange(change) },
+        snapshot = projected(),
         favourites = favourites,
         pending = pending.size,
         problems = conflicts.map { it.message() },
         signedIn = true,
     )
+}
+
+private fun Snapshot.affected(change: Mutation): Set<String> = buildSet {
+    add(change.entry?.date ?: checkNotNull(change.measurement).date)
+    if (change.entry != null) {
+        for (day in days) if (day.entries.any { it.id == change.localId }) add(day.date)
+    }
 }
 
 private fun Snapshot.applyChange(change: Mutation): Snapshot {

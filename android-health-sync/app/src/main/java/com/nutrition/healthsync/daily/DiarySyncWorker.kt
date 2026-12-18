@@ -9,11 +9,19 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 
 class DiarySyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
-        (diary(applicationContext) as DailyRepository).syncPending()
+        val store = diary(applicationContext) as DailyRepository
+        // Keep WorkManager responsible until expiry, without holding either
+        // lock. After cancellation or process death, re-read the saved deadline.
+        while (true) {
+            val wait = store.syncPending()
+            if (wait == 0L) break
+            delay(wait)
+        }
         Result.success()
     } catch (error: DiaryError) {
         // Reauthorization needs user interaction. Do not poison later requests

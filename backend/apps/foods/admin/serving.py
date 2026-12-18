@@ -13,6 +13,8 @@ from ..models import Serving
 class ServingAdmin(admin.ModelAdmin):
     """ServingAdmin class."""
 
+    ordering = ("pk",)
+
     inlines = [
         IntakeInline,
     ]

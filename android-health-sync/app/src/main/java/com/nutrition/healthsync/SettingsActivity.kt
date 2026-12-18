@@ -253,8 +253,6 @@ class SettingsActivity : ComponentActivity() {
                     setBusy(true)
                     try {
                         coordinator.disconnect()
-                        com.nutrition.healthsync.daily.diary(applicationContext).disconnect()
-                        PeriodicSyncScheduler.cancel(this@SettingsActivity)
                         refreshState(getString(R.string.message_unpaired))
                     } catch (_: Exception) {
                         showMessage("Could not disconnect on the server. Retry when online, or revoke this phone in Nutrition Devices.")

@@ -19,8 +19,8 @@
     <string name="daily_home_sync_error">Could not refresh your diary. Try again.</string>
     <string name="daily_home_check_error">Could not check Health Connect.</string>
     <string name="daily_home_health">Review Health Connect</string>
-    <string name="daily_home_problem">Review unsynced changes</string>
-    <string name="daily_home_pending">%1$s pending</string>
+    <string name="daily_home_problem">Review unsynced changes. Goals are provisional until sync completes.</string>
+    <string name="daily_home_pending">%1$s pending. Goals are provisional until sync completes.</string>
     <string name="daily_home_review">Review</string>
     <string name="daily_home_retry">Retry</string>
     <string name="daily_home_sync_now">Sync now</string>
@@ -39,7 +39,7 @@
     <string name="daily_home_over">kcal over goal</string>
     <string name="daily_home_eaten">kcal eaten</string>
     <string name="daily_home_summary">%1$s eaten   /   %2$s kcal goal</string>
-    <string name="daily_home_no_goal">No calorie goal</string>
+    <string name="daily_home_no_goal">Calorie goal unavailable</string>
     <string name="daily_home_protein">Protein</string>
     <string name="daily_home_carbs">Carbs</string>
     <string name="daily_home_fat">Fat</string>

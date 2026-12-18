@@ -3,6 +3,22 @@
 import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
+from django.db.migrations.exceptions import IrreversibleError
+
+
+def protect_diary_receipts(apps, schema_editor):
+    """Keep committed diary writes replay-safe on rollback."""
+    receipt = apps.get_model("health_sync", "DiaryMutation")
+    if schema_editor.connection.vendor == "postgresql":
+        # Take the DROP lock before checking for concurrent inserts.
+        schema_editor.execute(
+            "LOCK TABLE health_sync_diarymutation IN ACCESS EXCLUSIVE MODE"
+        )
+    if receipt.objects.using(schema_editor.connection.alias).exists():
+        raise IrreversibleError(
+            "Cannot drop DiaryMutation while receipts exist. "
+            "Retries could duplicate committed diary writes."
+        )
 
 
 class Migration(migrations.Migration):
@@ -45,5 +61,8 @@ class Migration(migrations.Migration):
                     )
                 ],
             },
+        ),
+        migrations.RunPython(
+            migrations.RunPython.noop, protect_diary_receipts
         ),
     ]

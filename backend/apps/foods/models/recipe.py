@@ -5,10 +5,12 @@
 from decimal import Decimal
 from typing import Any, Collection, Iterable, cast
 
+from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 
 from .food import Food
 from .nutrients import NUTRIENT_LIST, Nutrients
+from .serving import Serving
 from .units import UNIT_CHOICES, UNIT_CONTAINER, UNIT_SERVING
 
 
@@ -272,6 +274,7 @@ class RecipeIngredient(Nutrients):
     """RecipeIngredient models class."""
 
     objects = RecipeIngredientManager()
+    _PUBLIC_SERVINGS = {"food__personalfood__isnull": True}
 
     recipe = models.ForeignKey(
         "foods.Recipe",
@@ -283,6 +286,7 @@ class RecipeIngredient(Nutrients):
         "foods.Serving",
         on_delete=models.CASCADE,
         related_name="recipes",
+        limit_choices_to=_PUBLIC_SERVINGS,
     )
 
     num_servings = models.DecimalField(
@@ -445,6 +449,16 @@ class RecipeIngredient(Nutrients):
                 previous = current
         target_recipe = recipes[self.recipe_id]
         self.recipe = target_recipe
+        # Model saves bypass form choices. Take snapshots only from the
+        # persisted public serving, never a caller's cached relation.
+        try:
+            self.food = (
+                Serving.objects.using(db_alias)
+                .select_related("food")
+                .get(pk=self.food_id, **self._PUBLIC_SERVINGS)
+            )
+        except Serving.DoesNotExist as error:
+            raise ValidationError({"food": "Serving not found"}) from error
         update_fields = kwargs.get("update_fields")
         prepared_fields = self._prepare_snapshots(
             previous,

@@ -1,9 +1,19 @@
 package com.nutrition.healthsync.daily
 
+import com.google.mlkit.vision.barcode.common.Barcode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FoodCaptureParserTest {
+    @Test
+    fun `scanner expands only UPC-E and rejects bad UPC-E rather than guessing EAN-8`() {
+        assertEquals("042100005264", scannedCode(Barcode.FORMAT_UPC_E, "04252614"))
+        assertEquals("00123457", scannedCode(Barcode.FORMAT_EAN_8, "00123457"))
+        assertNull(scannedCode(Barcode.FORMAT_UPC_E, "96385074"))
+        assertNull(scannedCode(Barcode.FORMAT_UPC_E, null))
+    }
+
     @Test
     fun `combines photos of one item without changing its printed basis or inventing missing values`() {
         val draft = readLabel(

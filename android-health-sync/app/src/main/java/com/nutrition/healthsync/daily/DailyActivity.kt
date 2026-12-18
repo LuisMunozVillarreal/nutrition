@@ -1,13 +1,17 @@
 package com.nutrition.healthsync.daily
 
 import android.app.DatePickerDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -38,13 +42,20 @@ open class DailyActivity : AppCompatActivity() {
     private lateinit var scroll: ScrollView
     private lateinit var body: LinearLayout
     private lateinit var alerts: LinearLayout
-    private val foods = DailyHomeFoods()
+    private var foods = DailyHomeFoods("")
     private val returnHome by lazy {
         onBackPressedDispatcher.addCallback(this, enabled = false) { select(R.id.daily_home_today) }
     }
     private val dayFormat = DateTimeFormatter.ofPattern("EEE, d MMM yyyy", Locale.UK)
     private var tab = R.id.daily_home_today
     private var date = LocalDate.now()
+    // Foods and Settings inherit the date mode of the last day page.
+    private var followsToday = true
+    private val dateChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (rollToday()) refresh()
+        }
+    }
     private var warning: String? = null
     private var failure: String? = null
     private var refreshJob: Job? = null
@@ -72,7 +83,7 @@ open class DailyActivity : AppCompatActivity() {
         }
         tabs.setOnItemSelectedListener {
             if (it.itemId == R.id.daily_home_log) {
-                withAccount { editor.open(date.toString()) }
+                withAccount { editor.open(logDate()) }
                 false
             } else {
                 select(it.itemId)
@@ -83,7 +94,8 @@ open class DailyActivity : AppCompatActivity() {
             val savedTab = savedInstanceState.getInt("tab", tab)
             if (savedTab != R.id.daily_home_log && tabs.menu.findItem(savedTab) != null) tab = savedTab
             date = LocalDate.ofEpochDay(savedInstanceState.getLong("day", date.toEpochDay()))
-            foods.restore(savedInstanceState)
+            followsToday = savedInstanceState.getBoolean("follows_today", tab == R.id.daily_home_today)
+            foods = DailyHomeFoods(state.ownerKey, savedInstanceState)
             openAction = savedInstanceState.getString("open")
         } else consume(intent)
         select(tab)
@@ -91,11 +103,12 @@ open class DailyActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.RESUMED) { launchShortcut() }
         }
         lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                store.state.collect {
+            // Settings can sign out and back in while this activity is stopped.
+            store.state.collect { current ->
+                if (current.ownerKey != foods.ownerKey || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                     render()
-                    if (it.signedIn) launchShortcut()
                 }
+                if (current.signedIn) launchShortcut()
             }
         }
     }
@@ -118,8 +131,9 @@ open class DailyActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("tab", tab)
         outState.putLong("day", date.toEpochDay())
+        outState.putBoolean("follows_today", followsToday)
         outState.putString("open", openAction)
-        foods.save(outState)
+        if (foods.ownerKey == state.ownerKey) foods.save(outState)
         super.onSaveInstanceState(outState)
     }
 
@@ -127,7 +141,7 @@ open class DailyActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consume(intent)
-        select(tab, LocalDate.now())
+        select(tab)
         if (lifecycle.currentState == Lifecycle.State.RESUMED) launchShortcut()
     }
 
@@ -144,19 +158,44 @@ open class DailyActivity : AppCompatActivity() {
         openAction = null
         withAccount {
             when (action) {
-                "log" -> editor.open(date.toString())
-                "scan" -> editor.scan(date.toString())
+                "log" -> editor.open(logDate())
+                "scan" -> editor.scan(logDate())
                 "measure" -> showMeasurements(this, store)
             }
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        ContextCompat.registerReceiver(this, dateChanges, IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        render()
+    }
+
+    override fun onStop() {
+        unregisterReceiver(dateChanges)
+        super.onStop()
+    }
+
+    private fun rollToday(): Boolean {
+        if (!followsToday) return false
+        val today = LocalDate.now()
+        if (date == today) return false
+        date = today
+        render()
+        return true
+    }
+
+    private fun logDate(): String {
+        if (rollToday()) refresh()
+        return date.toString()
+    }
+
     override fun onResume() {
         super.onResume()
-        if (tab == R.id.daily_home_today && date != LocalDate.now()) {
-            date = LocalDate.now()
-            render()
-        }
         refresh()
         healthJob?.cancel()
         healthJob = lifecycleScope.launch {
@@ -172,6 +211,7 @@ open class DailyActivity : AppCompatActivity() {
     }
 
     private fun refresh(manual: Boolean = false) {
+        rollToday()
         refreshJob?.cancel()
         refreshing = true
         failure = null
@@ -196,7 +236,11 @@ open class DailyActivity : AppCompatActivity() {
 
     private fun select(destination: Int, day: LocalDate = date) {
         val old = date
-        date = if (destination == R.id.daily_home_today) LocalDate.now() else day
+        when (destination) {
+            R.id.daily_home_today -> followsToday = true
+            R.id.daily_home_diary -> followsToday = false
+        }
+        date = if (followsToday) LocalDate.now() else day
         tab = destination
         tabs.menu.findItem(tab).isChecked = true
         returnHome.isEnabled = tab != R.id.daily_home_today
@@ -207,19 +251,21 @@ open class DailyActivity : AppCompatActivity() {
     }
 
     private fun render() {
+        val current = state
+        if (current.ownerKey != foods.ownerKey) foods = DailyHomeFoods(current.ownerKey)
         renderAlerts()
-        if (tab == R.id.daily_home_foods && state.signedIn && foods.attachedTo(body)) {
-            foods.update(state)
+        if (tab == R.id.daily_home_foods && current.signedIn && foods.attachedTo(body)) {
+            foods.update(current, date.format(dayFormat))
             return
         }
         body.removeAllViews()
         when {
             tab == R.id.daily_home_settings -> settings()
-            !state.signedIn -> Unit
-            tab == R.id.daily_home_foods -> foods.attach(body, state, date.format(dayFormat),
-                scan = { editor.scan(date.toString()) },
-                pick = { editor.pick(date.toString(), it) },
-                favourite = { food -> change { store.favourite(food) } },
+            !current.signedIn -> Unit
+            tab == R.id.daily_home_foods -> foods.attach(body, current, date.format(dayFormat),
+                scan = { editor.scan(logDate()) },
+                pick = { if (current.ownerKey == state.ownerKey) editor.pick(logDate(), it) },
+                favourite = { food -> change { if (current.ownerKey == state.ownerKey) store.favourite(food) } },
             )
             else -> dayPage()
         }
@@ -233,14 +279,16 @@ open class DailyActivity : AppCompatActivity() {
                 notice(failure ?: getString(R.string.daily_home_signed_out), R.string.daily_home_sign_in, ::account)
             }
             else -> {
-                failure?.let { notice(it, R.string.daily_home_retry) { refresh(manual = true) } }
-                if (tab != R.id.daily_home_settings) {
-                    if (state.problems.isNotEmpty()) {
-                        notice(getString(R.string.daily_home_problem), R.string.daily_home_review) {
-                            select(R.id.daily_home_settings)
-                        }
-                    } else if (state.pending > 0 && failure == null) {
-                        notice(pending(), R.string.daily_home_sync_now) { refresh(manual = true) }
+                val showStatus = tab != R.id.daily_home_settings
+                val pendingNotice = if (showStatus && state.problems.isEmpty() && state.pending > 0) pending() else null
+                if (failure != null || pendingNotice != null) {
+                    val message = listOfNotNull(failure, pendingNotice).joinToString("\n")
+                    val button = if (failure == null) R.string.daily_home_sync_now else R.string.daily_home_retry
+                    notice(message, button) { refresh(manual = true) }
+                }
+                if (showStatus && state.problems.isNotEmpty()) {
+                    notice(getString(R.string.daily_home_problem), R.string.daily_home_review) {
+                        select(R.id.daily_home_settings)
                     }
                 }
             }
@@ -288,7 +336,7 @@ open class DailyActivity : AppCompatActivity() {
         }
         body.row(12).apply {
             heading(getString(R.string.daily_home_meals), expand = true)
-            icon(R.drawable.daily_home_scan, getString(R.string.daily_home_scan)) { editor.scan(date.toString()) }
+            icon(R.drawable.daily_home_scan, getString(R.string.daily_home_scan)) { editor.scan(logDate()) }
         }
         for (meal in mealOptions) {
             val entries = day?.entries.orEmpty().filter { it.meal == meal }
@@ -310,9 +358,9 @@ open class DailyActivity : AppCompatActivity() {
                     }
                 }
                 icon(R.drawable.daily_home_copy, getString(R.string.daily_home_copy_meal, meal)) {
-                    editor.copy(date.toString(), meal)
+                    editor.copy(logDate(), meal)
                 }
-                action(getString(R.string.daily_home_add)) { editor.open(date.toString(), meal) }
+                action(getString(R.string.daily_home_add)) { editor.open(logDate(), meal) }
                     .contentDescription = getString(R.string.daily_home_add_to, title)
             }
             for (entry in entries) {
@@ -364,7 +412,8 @@ open class DailyActivity : AppCompatActivity() {
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.daily_home_discard_button) { _, _ ->
                 change {
-                    check(state.snapshot.account == current.snapshot.account && state.problems == current.problems) {
+                    val latest = state
+                    check(latest.signedIn && latest.ownerKey == current.ownerKey && latest.problems == current.problems) {
                         getString(R.string.daily_home_changed)
                     }
                     store.discardConflict(index)

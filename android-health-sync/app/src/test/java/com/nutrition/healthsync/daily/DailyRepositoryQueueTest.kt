@@ -19,7 +19,7 @@ class DailyRepositoryQueueTest {
         assertEquals(3, state.pending)
         assertEquals(listOf(measure), state.snapshot.measurements)
         val day = state.snapshot.days.single()
-        assertEquals(1700.0, day.goal)
+        assertNull(day.goal)
         assertEquals(listOf("lunch", "dinner"), day.entries.map { it.meal })
         assertEquals(2, day.entries.map { it.id }.distinct().size)
         assertTrue(day.entries.all { it.id.isNotBlank() })
@@ -53,6 +53,43 @@ class DailyRepositoryQueueTest {
         assertEquals(original, edited.delete(edited.state().snapshot.days.single().entries.single()))
     }
 
+    @Test fun `undo restores a provisional create exactly and expired deletion never reaches the server`() {
+        val created = original.save(entry.copy(sourceId = "42", sourceRevision = "original"))
+        val draft = created.state().snapshot.days.single().entries.single()
+        val edited = created.changeWithUndo(draft, draft.copy(quantity = 3.0), "edit", 0)
+        assertEquals(created, edited.undo("edit", 1))
+        val deleted = edited.changeWithUndo(draft.copy(quantity = 3.0), null, "delete", 100)
+        assertTrue(deleted.state().snapshot.days.single().entries.isEmpty())
+        assertThrows(IllegalStateException::class.java) { deleted.undo("edit", 200) }
+        assertThrows(IllegalStateException::class.java) { deleted.begin() }
+        assertEquals(edited.pending, deleted.undo("delete", 200).pending)
+        assertEquals(original, deleted.releaseExpired(10_100))
+    }
+
+    @Test fun `assigning an ID to a copy consumes create-only source fields for later edits and undo`() {
+        val copy = entry.copy(sourceId = "5", sourceRevision = "old")
+        val sending = original.save(copy).begin()
+        val local = sending.state().snapshot.days.single().entries.single()
+        val edited = sending.save(local.copy(quantity = 2.0))
+        val deleting = edited.changeWithUndo(local.copy(quantity = 2.0), null, "undo", 100)
+        val accepted = deleting.acknowledge(sending.pending.first(), Receipt("9", "v1"))
+        val saved = entry.copy(id = "9", revision = "v1")
+        assertEquals(saved, accepted.base.days.single().entries.single())
+        assertEquals(saved.copy(quantity = 2.0), accepted.undo("undo", 101).pending.single().entry)
+    }
+
+    @Test fun `receipt rebases the undo payload and rejection preserves the original conflict`() {
+        val sending = original.save(entry).begin()
+        val local = sending.state().snapshot.days.single().entries.single()
+        val edited = sending.save(local.copy(quantity = 2.0))
+        val deleting = edited.changeWithUndo(local.copy(quantity = 2.0), null, "undo", 100)
+        val receipt = Receipt("9", "v1")
+        val restored = deleting.acknowledge(sending.pending.first(), receipt).undo("undo", 101)
+        assertEquals(edited.acknowledge(sending.pending.first(), receipt), restored)
+        val rejected = deleting.reject(sending.pending.first(), 409).undo("undo", 101)
+        assertEquals(edited.reject(sending.pending.first(), 409), rejected)
+    }
+
     @Test fun `a collision preserves both local changes without blocking unrelated meals`() {
         val saved = entry.copy(id = "9", revision = "v1")
         val existing = original.copy(base = Snapshot("42", days = listOf(Day(date, entries = listOf(saved)))))
@@ -71,6 +108,21 @@ class DailyRepositoryQueueTest {
         assertTrue(runCatching { restored.merge(Snapshot("43")) }.isFailure)
     }
 
+    @Test fun `a submission retry shares one request and one optimistic measurement even after refresh`() {
+        val value = Measure(date, 72.0, observedAt = "${date}T08:00:00Z", submissionId = java.util.UUID.randomUUID().toString())
+        val pending = original.measure(value).begin()
+        val restored = json.decodeFromString<DiaryQueue>(json.encodeToString(pending))
+        assertEquals(value.submissionId, restored.pending.single().requestId)
+        assertEquals(restored, restored.measure(value))
+        assertThrows(IllegalStateException::class.java) { restored.measure(value.copy(weight = 73.0)) }
+        val accepted = restored.acknowledge(restored.pending.single(), Receipt("1", "r1"))
+            .merge(original.base.copy(measurements = listOf(value.copy(submissionId = ""))))
+        assertEquals(accepted, accepted.measure(value))
+        assertEquals(1, accepted.state().snapshot.measurements.size)
+        val rejected = restored.reject(restored.pending.single(), 400)
+        assertEquals(rejected, rejected.measure(value))
+    }
+
     @Test fun `separate measurements on one day remain visible before and after acknowledgement`() {
         val first = Measure(date, 70.0)
         val later = Measure(date, 71.0, 21.0)
@@ -78,6 +130,26 @@ class DailyRepositoryQueueTest {
         assertEquals(listOf(later, first), queue.state().snapshot.measurements)
         val accepted = queue.acknowledge(queue.pending.first(), Receipt("8", "v1"))
         assertEquals(listOf(later, first), accepted.state().snapshot.measurements)
+    }
+
+    @Test fun `remote moves remove stale IDs outside the snapshot and hide departure goals`() {
+        val saved = entry.copy(id = "4", revision = "v1")
+        val departure = Day(date, 1800.0, 90.0, 100.0, 70.0, entries = listOf(saved))
+        val other = "2026-08-01"
+        val moved = saved.copy(date = other, revision = "v2")
+        val fresh = Day(other, goal = 1900.0, entries = listOf(moved))
+        val queue = DiaryQueue(Snapshot("42", days = listOf(departure, Day(other, goal = 2000.0))))
+        val combined = queue.merge(Snapshot("42", days = listOf(fresh))).state().snapshot.days
+        assertEquals(listOf(moved), combined.flatMap { it.entries })
+        assertEquals(Day(date), combined.single { it.date == date })
+        assertEquals(fresh, combined.single { it.date == other })
+        val pending = queue.save(saved.copy(date = other)).begin()
+        for (state in listOf(pending, pending.reject(pending.pending.single(), 409),
+                pending.acknowledge(pending.pending.single(), Receipt("4", "v2")))) {
+            val days = state.state().snapshot.days
+            assertTrue(days.all { it.goal == null && it.proteinGoal == null && it.carbsGoal == null && it.fatGoal == null })
+            assertFalse(widgetSummary(state.state(), date).first.contains("left"))
+        }
     }
 
     @Test fun `a malformed receipt cannot rebase edits onto a different meal`() {

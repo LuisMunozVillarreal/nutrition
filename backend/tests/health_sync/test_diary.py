@@ -20,6 +20,7 @@ from django.utils import timezone
 from apps.exercises.models import DaySteps, Exercise
 from apps.foods import open_food_facts
 from apps.foods.models import PersonalFood
+from apps.foods.models.nutrients import NUTRIENT_LIST
 from apps.foods.schema import CupboardMutation, RecipeMutation
 from apps.health_sync.models import (
     DiaryMutation,
@@ -173,6 +174,8 @@ def test_snapshot_only_reads_owned_calendar_and_shared_servings(
     assert lunch["meal"] == "lunch" and lunch["quantity"] == 2
     assert lunch["food"] == foods[str(serving.pk)]
     assert snack["id"] == str(manual.pk)
+    assert snack["quantity"] == 2
+    assert snack["food"]["kcal"] == 30
     assert snack["food"]["kcal"] * snack["quantity"] == 60
     yesterday = _day(result, "2023-01-08")
     assert yesterday["goal"] is None and yesterday["entries"] == []
@@ -248,6 +251,48 @@ def test_measure_replay_backdate_and_isolation(client, account, user_factory):
     ]
 
 
+def test_measure_uses_observation_not_upload_time(client, account):
+    """Late offline uploads must not inherit later body fat on the same day."""
+    user, token = account
+    for reading in [
+        {"observedAt": f"{DATE}T12:30:00Z", "weight": 72, "bodyFat": 21},
+        {"observedAt": f"{DATE}T13:00:00.123456+01:00", "weight": 71},
+        {"observedAt": f"{DATE}T12:31Z", "weight": 73},
+    ]:
+        request = _change(
+            user, "measure", measurement={"date": DATE, **reading}
+        )
+        assert _send(client, token, request).status_code == 200
+    history = Measurement.objects.order_by("created_at")
+    assert history[0].created_at.isoformat() == f"{DATE}T12:00:00.123456+00:00"
+    assert history[0].calculation_body_fat_perc is None
+    assert history[2].calculation_body_fat_perc == 21
+    rows = _send(client, token).json()["measurements"]
+    assert [row["weight"] for row in rows] == [73, 72, 71]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        1,
+        "bad",
+        f"{DATE}T12:00",
+        f"{DATE}T12:00+00:60",
+        "2023-01-08T12:00Z",
+    ],
+)
+def test_measure_invalid_observation(client, account, invalid):
+    """Require a valid offset timestamp on the submitted calendar date."""
+    user, token = account
+    reading = {"date": DATE, "weight": 72, "observedAt": invalid}
+    request = _change(user, "measure", measurement=reading)
+    assert _send(client, token, request).status_code == 400
+    assert (
+        not Measurement.objects.exists() and not DiaryMutation.objects.exists()
+    )
+
+
 def test_measure_validation_and_throttling(client, account, settings):
     """Validate types and field precision before committing a measurement."""
     user, token = account
@@ -300,6 +345,153 @@ def _save(user, food=..., **kwargs):
         **kwargs,
     }
     return _change(user, entry=entry)
+
+
+def test_entries_follow_creation_not_meal_order(client, account, day_factory):
+    """A later breakfast sets the last quantity even after dinner was logged."""
+    user, token = account
+    day_factory(plan__user=user)
+    for meal, quantity in [("dinner", 2), ("breakfast", 1.5)]:
+        request = _save(user, meal=meal, quantity=quantity)
+        assert _send(client, token, request).status_code == 200
+    entries = _day(_send(client, token).json())["entries"]
+    assert [item["quantity"] for item in entries] == [2, 1.5]
+
+
+@pytest.fixture(params=["manual", "catalogue"])
+def logged_intake(
+    request, account, day_factory, food_product_factory, cupboard_item_factory
+):
+    """Log a manual intake or change a serving after it has been logged."""
+    user, _ = account
+    day = day_factory(plan__user=user, plan__measurement__user=user)
+    stock = None
+    if request.param == "manual":
+        item = Intake.objects.create(
+            day=day,
+            meal="lunch",
+            num_servings=2,
+            notes="web",
+            energy_kcal=62,
+            protein_g=7,
+            fibre_carbs_g=Decimal("2.8"),
+            sodium_mg=Decimal("123.46"),
+        )
+    else:
+        product = food_product_factory(potassium_mg=12, fibre_carbs_g=3)
+        stock = cupboard_item_factory(food=product, owner=user)
+        serving = product.servings.get(serving_size=100, serving_unit="g")
+        item = Intake.objects.create(
+            day=day, food=serving, meal="lunch", num_servings=2
+        )
+        product.servings.filter(pk=serving.pk).update(
+            energy_kcal=10, potassium_mg=0, fibre_carbs_g=0
+        )
+    item.refresh_from_db()
+    return item, stock
+
+
+def test_edit_preserves_logged_nutrients(client, account, logged_intake):
+    """Moving and scaling an intake must use its original server-side totals."""
+    user, token = account
+    item, stock = logged_intake
+    day = item.day
+    original = {key: getattr(item, key) for key in NUTRIENT_LIST}
+    entry = _day(_send(client, token).json())["entries"][0]
+    entry["food"]["kcal"] = 999
+    entry.update(meal="snack", date="2023-01-10")
+    result = _send(client, token, _change(user, entry=entry))
+    assert result.status_code == 200
+    moved = Intake.objects.get()
+    assert moved.food == item.food and moved.notes == item.notes
+    assert moved.meal == "snack" and moved.num_servings == 2
+    assert {key: getattr(moved, key) for key in NUTRIENT_LIST} == original
+    day.refresh_from_db()
+    assert day.energy_kcal == 0 and moved.day.energy_kcal == item.energy_kcal
+    entry.update(result.json(), quantity=1)
+    assert _send(client, token, _change(user, entry=entry)).status_code == 200
+    moved.refresh_from_db()
+    assert moved.num_servings == 1 and moved.food == item.food
+    assert moved.day.energy_kcal == moved.energy_kcal == item.energy_kcal / 2
+    assert not PersonalFood.objects.exists()
+    if stock is None:
+        assert moved.sodium_mg == Decimal("61.73") and moved.iron_perc is None
+    else:
+        assert moved.potassium_mg == 12
+        stock.refresh_from_db()
+        assert stock.consumed_perc == Decimal("31.25")
+        assert stock.consumptions.get().intake == moved
+
+
+def test_copy_uses_locked_source(client, account, logged_intake):
+    """Only the original intake defines copied food, quantity basis and totals."""
+    user, token = account
+    item, stock = logged_intake
+    entry = _day(_send(client, token).json())["entries"][0]
+    request = _save(
+        user,
+        dict(entry["food"], kcal=999),
+        sourceId=entry["id"],
+        sourceRevision=entry["revision"],
+        quantity=1,
+        meal="dinner",
+        date="2023-01-10",
+    )
+    result = _send(client, token, request)
+    assert result.status_code == 200
+    copied = Intake.objects.get(pk=result.json()["id"])
+    assert copied.pk != item.pk and copied.food == item.food
+    assert copied.num_servings == 1 and copied.meal == "dinner"
+    assert copied.energy_kcal == copied.day.energy_kcal == item.energy_kcal / 2
+    assert copied.fibre_carbs_g == item.fibre_carbs_g / 2
+    assert not PersonalFood.objects.exists()
+    if stock is not None:
+        stock.refresh_from_db()
+        assert stock.consumed_perc == Decimal("93.75")
+        assert stock.consumptions.count() == 2
+    item.meal = "breakfast"
+    item.save()
+    assert _send(client, token, request).json() == result.json()
+    assert (
+        _send(client, token, _change(user, entry=request["entry"])).status_code
+        == 409
+    )
+    assert Intake.objects.count() == 2
+
+
+def test_copy_checks_owner_and_revision(client, account, day_factory):
+    """Reject another account's version, partial sources or simultaneous edits."""
+    user, token = account
+    own = Intake.objects.create(day=day_factory(plan__user=user), meal="lunch")
+    other = Intake.objects.create(day=day_factory(), meal="lunch")
+    for source, code in [
+        (
+            {
+                "sourceId": str(other.pk),
+                "sourceRevision": other.updated_at.isoformat(),
+            },
+            409,
+        ),
+        ({"sourceId": str(own.pk), "sourceRevision": "stale"}, 409),
+        ({"sourceRevision": "stale"}, 400),
+        ({"sourceId": str(own.pk)}, 400),
+        ({"sourceId": "bad", "sourceRevision": "revision"}, 400),
+        (
+            {
+                "sourceId": str(own.pk),
+                "sourceRevision": own.updated_at.isoformat(),
+                "id": str(own.pk),
+                "revision": own.updated_at.isoformat(),
+            },
+            400,
+        ),
+    ]:
+        assert _send(client, token, _save(user, **source)).status_code == code
+    assert (
+        not DiaryMutation.objects.exists()
+        and not PersonalFood.objects.exists()
+    )
+    assert Intake.objects.count() == 2
 
 
 def test_save_edit_move_delete_and_replay(

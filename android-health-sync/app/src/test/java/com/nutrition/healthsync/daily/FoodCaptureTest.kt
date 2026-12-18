@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import com.nutrition.healthsync.R
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -79,6 +80,10 @@ class FoodCaptureTest {
         controller.start().resume().visible()
         capture.labels("") { error("Cancelled capture should not emit a draft") }
         val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        // Robolectric gives each test a new cache directory but reuses FileProvider's static paths.
+        val authority = "${host.packageName}.capture"
+        val info = host.packageManager.resolveContentProvider(authority, android.content.pm.PackageManager.GET_META_DATA)
+        FileProvider().attachInfo(host, checkNotNull(info))
         dialog.findViewById<TextView>(R.id.capture_take)!!.performClick()
         val request = shadowOf(host).nextStartedActivityForResult
         assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, request.intent.action)

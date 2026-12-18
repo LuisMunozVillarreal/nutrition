@@ -3,6 +3,8 @@
     <string name="meal_editor_search">Search foods or enter a barcode</string>
     <string name="meal_editor_scan">Scan barcode</string>
     <string name="meal_editor_check">Look up barcode</string>
+    <string name="meal_editor_bad_code">Check the barcode digits or scan again.</string>
+    <string name="meal_editor_optional">Optional</string>
     <string name="meal_editor_checking">Looking up barcode…</string>
     <string name="meal_editor_no_match">No match for this barcode</string>
     <string name="meal_editor_manual">Enter details</string>
@@ -40,7 +42,7 @@
     <string name="meal_editor_deleted">Entry deleted</string>
     <string name="meal_editor_updated">Entry updated</string>
     <string name="meal_editor_undo">Undo</string>
-    <string name="meal_editor_changed">This entry has changed. Reopen it to check the latest version.</string>
+    <string name="meal_editor_date">Date: %1$s</string>
     <string name="meal_editor_copy">Copy meal</string>
     <string name="meal_editor_from">From %1$s · %2$s</string>
     <string name="meal_editor_to">To %1$s</string>
