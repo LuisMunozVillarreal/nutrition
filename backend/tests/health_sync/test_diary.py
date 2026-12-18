@@ -198,6 +198,21 @@ def test_invalid_request(client, account, data):
     assert _send(client, account[1], data).status_code == 400
 
 
+def test_diary_parser_failure_is_scoped_and_redacted(client, account):
+    """Redact shared parser failures without affecting subsequent requests."""
+
+    def fail(_request):
+        raise ValueError("private parser detail")
+
+    token = account[1]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("apps.health_sync.views._json_body", fail)
+        response = _send(client, token)
+        assert response.status_code == 400
+        assert response.json() == {"error": "Invalid diary request"}
+    assert _send(client, token).status_code == 200
+
+
 def _change(user, action="save", **kwargs):
     return {
         "requestId": str(uuid4()),
