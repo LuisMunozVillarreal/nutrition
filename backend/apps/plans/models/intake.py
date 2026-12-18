@@ -10,7 +10,6 @@ from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 from django.utils import timezone
 
-from apps.foods.models import Serving
 from apps.foods.models.nutrients import NUTRIENT_LIST, Nutrients
 from apps.plans.locks import (
     PlanAggregateLocks,
@@ -173,14 +172,15 @@ def lock_intake_cupboard_rows(
         # Use the locked destination plan and the stored serving, not either
         # caller-supplied relation, before calculating stock or nutrients.
         owner_id = intake.day.plan.user_id
+        serving_model = apps.get_model("foods", "Serving")
         try:
             intake.food = (
-                Serving.visible_to(owner_id)
+                serving_model.visible_to(owner_id)
                 .using(using)
                 .select_related("food")
                 .get(pk=intake.food_id)
             )
-        except Serving.DoesNotExist as error:
+        except serving_model.DoesNotExist as error:
             raise ValidationError({"food": "Serving not found"}) from error
         candidate_id = (
             item_model.objects.using(using)
