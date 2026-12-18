@@ -34,7 +34,7 @@ Después ejecuta:
 ./gradlew assembleProductionDebug assembleSandboxDebug
 ```
 
-The production-profile APK is written to
+The production-profile APK (**Nutrition**) is written to
 `app/build/outputs/apk/production/debug/app-production-debug.apk`. It keeps the
 existing `com.nutrition.healthsync` identity, so installing an update preserves
 the encrypted production pairing and configuration.

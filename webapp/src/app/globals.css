@@ -2,33 +2,33 @@
 
 :root {
   color-scheme: light;
-  --background: #f7f6ef;
-  --foreground: #183931;
-  --surface: #fffef9;
-  --muted: #52685f;
-  --line: #d6ded4;
-  --soft: #e7eee4;
-  --primary: #19644e;
+  --background: #f6f7fb;
+  --foreground: #122340;
+  --surface: #ffffff;
+  --muted: #52647c;
+  --line: #dce3f0;
+  --soft: #e7edff;
+  --primary: #254fd7;
   --secondary: #a14526;
-  --accent: #287761;
+  --accent: #204bc5;
   --danger: #a52b34;
   --warning: #805009;
-  --lime: #dcf697;
+  --mint: #79ffda;
   --sidebar-width: 232px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --background: #121f1e;
-    --foreground: #eff6e9;
-    --surface: #1a2c29;
-    --muted: #aec2bc;
-    --line: #39534b;
-    --soft: #2c443d;
-    --primary: #c7ed89;
+    --background: #0b1429;
+    --foreground: #eff4ff;
+    --surface: #142340;
+    --muted: #afbfdb;
+    --line: #314669;
+    --soft: #20355a;
+    --primary: #a6caff;
     --secondary: #ffb487;
-    --accent: #85d6b9;
+    --accent: #79ffda;
     --danger: #ffaaa6;
     --warning: #ffda82;
   }
@@ -45,7 +45,6 @@
 }
 
 body {
-  --display: var(--font-display), Georgia, serif;
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-body), sans-serif;
@@ -57,23 +56,24 @@ body {
 .glass-card {
   background: var(--surface);
   border: 1px solid var(--line);
-  box-shadow: 0 4px 16px #17372906;
+  box-shadow: 0 4px 16px #12234006;
 }
 
 .wordmark {
   display: inline-flex;
   align-items: center;
   gap: .45rem;
-  font: 1.55rem/1.2 var(--display);
+  font: 750 1.55rem/1.2 var(--font-body), sans-serif;
   letter-spacing: -.04em;
   text-decoration: none;
 }
 
 .wordmark::before {
   content: "";
-  width: 1.7rem;
-  height: 1.7rem;
-  background: url('/leaf.svg') center / contain no-repeat;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 24%;
+  background: url('/sprout.svg') center / contain no-repeat;
 }
 
 .login-page {
@@ -305,13 +305,13 @@ textarea.form-input {
 }
 
 .btn-primary {
-  background: var(--foreground);
+  background: var(--primary);
   color: var(--background);
 }
 
 .btn-primary:hover {
   transform: translateY(-1px);
-  background: var(--primary);
+  background: var(--foreground);
 }
 
 .btn-secondary {
@@ -403,7 +403,7 @@ textarea.form-input {
 
 .page-title,
 .main-content h1.text-2xl {
-  font: clamp(1.8rem, 4vw, 2.5rem)/1.15 var(--display);
+  font: 750 clamp(1.8rem, 4vw, 2.5rem)/1.15 var(--font-body), sans-serif;
   overflow-wrap: anywhere;
   letter-spacing: -0.025em;
 }

@@ -5,32 +5,19 @@
     android:height="108dp"
     android:viewportWidth="150"
     android:viewportHeight="150">
-    <!-- Center the 100-unit Orbit artwork within the adaptive icon mask. -->
+    <!-- Center the 100-unit Sprout artwork within the adaptive icon mask. -->
     <group android:translateX="25" android:translateY="25">
-        <group android:translateX="17.5" android:translateY="18.15"
-            android:scaleX="0.65" android:scaleY="0.65">
-            <path android:fillColor="#FFFFFF"
-                android:pathData="M22 77V33Q22 19 36 23L40 28V62Q40 77 22 77Z" />
-            <path android:fillColor="#A0C0FF"
-                android:pathData="M26 24Q35 18 44 28L76 69Q70 84 57 72L40 51V39Q38 25 26 24" />
-            <path android:pathData="M60 71V54Q60 43 78 41V68Q78 78 67 78Q62 78 56 71L51 65Q60 74 60 71Z">
-                <aapt:attr name="android:fillColor">
-                    <gradient android:startX="51" android:startY="41"
-                        android:endX="53.7" android:endY="78"
-                        android:startColor="#58DDC2" android:endColor="#B2FFF0" />
-                </aapt:attr>
-            </path>
-            <path android:fillColor="#89FFCF" android:pathData="M55 41Q51 18 79 18Q78 40 55 41" />
-        </group>
-        <group android:pivotX="50" android:pivotY="50" android:rotation="0">
-            <path android:strokeColor="#79FFDA" android:strokeWidth="6.6"
-                android:strokeLineCap="round" android:pathData="M14 52A36 36 0 0 1 73 22.3" />
-            <path android:fillColor="#79FFDA" android:pathData="M61 26L77 13L79 29Q79 32 76 31Z" />
-        </group>
-        <group android:pivotX="50" android:pivotY="50" android:rotation="180">
-            <path android:strokeColor="#A6CAFF" android:strokeWidth="6.6"
-                android:strokeLineCap="round" android:pathData="M14 52A36 36 0 0 1 73 22.3" />
-            <path android:fillColor="#A6CAFF" android:pathData="M61 26L77 13L79 29Q79 32 76 31Z" />
-        </group>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M22 77V33Q22 19 36 23L40 28V62Q40 77 22 77Z" />
+        <path android:fillColor="#A0C0FF"
+            android:pathData="M26 24Q35 18 44 28L76 69Q70 84 57 72L40 51V39Q38 25 26 24" />
+        <path android:pathData="M60 71V54Q60 43 78 41V68Q78 78 67 78Q62 78 56 71L51 65Q60 74 60 71Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="51" android:startY="41"
+                    android:endX="53.7" android:endY="78"
+                    android:startColor="#58DDC2" android:endColor="#B2FFF0" />
+            </aapt:attr>
+        </path>
+        <path android:fillColor="#89FFCF" android:pathData="M55 41Q51 18 79 18Q78 40 55 41" />
     </group>
 </vector>
