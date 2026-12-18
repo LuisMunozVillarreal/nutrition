@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
+import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -29,12 +30,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-fun showMeasurements(activity: AppCompatActivity, store: DiaryStore) {
+fun showMeasurements(activity: AppCompatActivity, store: DiaryStore, focusWeight: Boolean = false) {
     val manager = activity.supportFragmentManager
     if (!manager.isStateSaved && manager.findFragmentByTag("measurements") == null) {
         MeasurementsDialog().apply {
             source = store
-            arguments = Bundle().apply { putString("account", store.state.value.ownerKey) }
+            arguments = Bundle().apply {
+                putString("account", store.state.value.ownerKey)
+                putBoolean("focusWeight", focusWeight)
+            }
         }.show(manager, "measurements")
     }
 }
@@ -92,6 +96,14 @@ class MeasurementsDialog : DialogFragment() {
                 setPadding(0, padding / 3, 0, padding / 3)
             })
         }
+        label("New reading · ${date.format(format)}")
+        weight = field("Weight (kg)", "weight")
+        bodyFat = field("Body fat (%) · optional", "fat")
+        val error = TextView(context).apply {
+            setTextColor(context.getColor(R.color.dash_warn))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        content.addView(error)
         // The API and local queue both provide newest first, including same-day readings.
         val history = initial.snapshot.measurements.take(14).asReversed()
         if (history.isNotEmpty()) {
@@ -107,20 +119,17 @@ class MeasurementsDialog : DialogFragment() {
             trend("Weight", " kg", R.color.dash_blue, Measure::weight)
             trend("Body fat", "%", R.color.dash_green, Measure::bodyFat)
         }
-        label("New reading · ${date.format(format)}")
-        weight = field("Weight (kg)", "weight")
-        bodyFat = field("Body fat (%) · optional", "fat")
-        val error = TextView(context).apply {
-            setTextColor(context.getColor(R.color.dash_warn))
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        content.addView(error)
+        val focusWeight = requireArguments().getBoolean("focusWeight")
         val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle("Measurements")
+            .setTitle(if (focusWeight) R.string.daily_home_log_weight else R.string.daily_home_measure)
             .setView(ScrollView(context).apply { addView(content) })
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("Save", null)
             .create()
+        if (focusWeight && savedInstanceState == null) {
+            weight.requestFocus()
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        }
         dialog.setOnShowListener {
             val save = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
             val cancel = dialog.getButton(DialogInterface.BUTTON_NEGATIVE)

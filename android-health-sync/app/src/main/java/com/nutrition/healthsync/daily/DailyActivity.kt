@@ -321,6 +321,11 @@ open class DailyActivity : AppCompatActivity() {
                 select(R.id.daily_home_diary, date.plusDays(1))
             }
         }
+        if (tab == R.id.daily_home_today) {
+            body.row().action(getString(R.string.daily_home_log_weight), expand = true, primary = true) {
+                showMeasurements(this, store, focusWeight = true)
+            }
+        }
         val day = state.snapshot.days.firstOrNull { it.date == date.toString() }
         if (day != null) {
             if (tab == R.id.daily_home_today) body.nutrition(day) else body.diarySummary(day)
@@ -343,8 +348,10 @@ open class DailyActivity : AppCompatActivity() {
             val entries = day?.entries.orEmpty().filter { it.meal == meal }
             mealPanel(meal, entries)
         }
-        body.row(12).action(getString(R.string.daily_home_measure), expand = true) {
-            showMeasurements(this, store)
+        if (tab == R.id.daily_home_diary) {
+            body.row(12).action(getString(R.string.daily_home_measure), expand = true) {
+                showMeasurements(this, store)
+            }
         }
     }
 
