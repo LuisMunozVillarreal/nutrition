@@ -256,7 +256,7 @@ def test_recipe_ingredient_owner_resolution_branches(mocker):
         ingredient._save_with_provisional_owners("default")
 
 
-def test_recipe_ingredient_owner_resolution_success_paths(mocker):
+def test_recipe_ingredient_owner_resolution_success_paths(mocker, serving):
     """Owner resolution accepts a concurrent create and a stable existing owner."""
     target = Recipe(pk=1)
     manager = mocker.Mock()
@@ -280,7 +280,9 @@ def test_recipe_ingredient_owner_resolution_success_paths(mocker):
         "apps.foods.signals.handlers.recipe_nutrients.recompute_recipe_nutrients"
     )
 
-    concurrent_create = RecipeIngredient(pk=5, recipe_id=1, num_servings=1)
+    concurrent_create = RecipeIngredient(
+        pk=5, recipe_id=1, food=serving, num_servings=1
+    )
     manager.select_for_update.return_value.using.return_value.get.side_effect = (
         RecipeIngredient.DoesNotExist
     )
@@ -290,9 +292,9 @@ def test_recipe_ingredient_owner_resolution_success_paths(mocker):
     assert recipes == {1: target}
     assert observer is None
 
-    stable = RecipeIngredient(pk=6, recipe_id=1, num_servings=1)
+    stable = RecipeIngredient(pk=6, recipe_id=1, food=serving, num_servings=1)
     stable._state.adding = False
-    current = RecipeIngredient(pk=6, recipe_id=1, num_servings=1)
+    current = RecipeIngredient(pk=6, recipe_id=1, food=serving, num_servings=1)
     manager.select_for_update.return_value.using.return_value.get.side_effect = (
         None
     )

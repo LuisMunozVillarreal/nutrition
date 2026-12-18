@@ -67,7 +67,7 @@ def _entry(
 ) -> dict[str, Any]:
     """Report the logged snapshot, even after the catalogue changes."""
     food = foods.get(str(item.food_id))
-    quantity = item.num_servings if food and item.num_servings else 1
+    quantity = item.num_servings or 1
     if food is None:
         food = {
             "id": "",
@@ -138,7 +138,7 @@ def _snapshot(user: User, target: date) -> dict[str, Any]:
     items = (
         Intake.objects.filter(day__plan__user=user, day__day__in=dates)
         .select_related("day")
-        .order_by("meal_order", "created_at", "pk")
+        .order_by("created_at", "pk")
     )
     for item in items:
         key = item.day.day.isoformat()

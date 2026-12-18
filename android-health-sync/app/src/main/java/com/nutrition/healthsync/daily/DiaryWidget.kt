@@ -27,7 +27,7 @@ class DiaryWidget : AppWidgetProvider() {
     }
 
     companion object {
-        fun update(context: Context) {
+        fun update(context: Context) = synchronized(DiaryDisk.LOCK) {
             val manager = AppWidgetManager.getInstance(context) ?: return
             val ids = manager.getAppWidgetIds(ComponentName(context, DiaryWidget::class.java))
             if (ids.isEmpty()) return

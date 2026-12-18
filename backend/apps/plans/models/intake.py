@@ -486,11 +486,15 @@ class Intake(Nutrients):
         self._nutrition_locks = None
         self._nutrition_day_ids = ()
 
-    def save(self, *args: Any, **kwargs: Any) -> None:
+    def save(
+        self, *args: Any, preserve_nutrients: bool = False, **kwargs: Any
+    ) -> None:
         """Atomically save an intake and all of its derived effects.
 
         Args:
             args (list): arguments.
+            preserve_nutrients: Persist an already scaled, locked intake
+                snapshot instead of deriving totals from today's serving.
             kwargs (dict): keyword arguments.
 
         Raises:
@@ -529,7 +533,7 @@ class Intake(Nutrients):
                         for nutrient in NUTRIENT_LIST
                     )
 
-                    if self.food:
+                    if self.food and not preserve_nutrients:
                         for nutrient in NUTRIENT_LIST:
                             value = getattr(self.food, nutrient) or 0
                             setattr(self, nutrient, value * self.num_servings)
@@ -539,7 +543,13 @@ class Intake(Nutrients):
                     )
 
                     with activate_cupboard_item_locks(cupboard_locks):
-                        super().save(*args, **kwargs)
+                        if preserve_nutrients:
+                            # Both sodium and salt are already snapshotted.
+                            # Keep Django signals but skip Nutrients.save's
+                            # conversion from the rounded salt value.
+                            models.Model.save(self, *args, **kwargs)
+                        else:
+                            super().save(*args, **kwargs)
                 break
             except _IntakeOwnerChanged as error:
                 if entered_in_atomic or attempt == 2:

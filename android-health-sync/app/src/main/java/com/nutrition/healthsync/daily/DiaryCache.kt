@@ -26,12 +26,17 @@ internal data class AccountDiary(val origin: String, val queue: DiaryQueue)
 internal data class DiaryCache(
     val accounts: List<AccountDiary> = emptyList(),
     val grants: Set<String> = emptySet(),
+    val blocked: Boolean = false,
 ) {
-    fun current(pairing: Pairing?): DiaryQueue? {
+    // A rejected grant can no longer read the diary. Retain its fingerprint
+    // solely to identify the right archive for an explicit disconnect.
+    fun bound(pairing: Pairing?): DiaryQueue? {
         val token = pairing?.refreshToken ?: return null
-        if (pairing.signInRequired || token.isBlank() || BrowserSignIn.challenge(token) !in grants) return null
+        if (token.isBlank() || BrowserSignIn.challenge(token) !in grants) return null
         return accounts.firstOrNull()?.takeIf { it.origin == pairing.baseUrl }?.queue
     }
+
+    fun current(pairing: Pairing?) = if (blocked || pairing?.signInRequired != false) null else bound(pairing)
 
     fun update(queue: DiaryQueue) = copy(accounts = listOf(accounts.first().copy(queue = queue)) + accounts.drop(1))
 
@@ -75,9 +80,16 @@ internal class DiaryDisk(context: Context) {
         Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
-    fun clear() {
-        Files.deleteIfExists(temporary.toPath())
-        Files.deleteIfExists(file.toPath())
+    fun forget(pairing: Pairing?) {
+        val cache = read()
+        if (cache.bound(pairing) == null) return
+        val retained = cache.accounts.drop(1)
+        if (retained.isEmpty()) {
+            Files.deleteIfExists(temporary.toPath())
+            Files.deleteIfExists(file.toPath())
+        } else {
+            write(DiaryCache(accounts = retained))
+        }
     }
 
     private fun key(): SecretKey {
@@ -101,7 +113,7 @@ internal class DiaryDisk(context: Context) {
         fun rotating(context: Context, pairing: Pairing, replacement: String) = synchronized(LOCK) {
             val disk = DiaryDisk(context)
             val cache = disk.read()
-            if (cache.current(pairing) != null) {
+            if (cache.bound(pairing) != null) {
                 disk.write(cache.copy(grants = setOf(
                     BrowserSignIn.challenge(checkNotNull(pairing.refreshToken)),
                     BrowserSignIn.challenge(replacement),

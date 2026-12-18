@@ -10,6 +10,7 @@ import com.nutrition.healthsync.storage.Pairing
 import com.nutrition.healthsync.storage.SecurePairingStore
 import com.nutrition.healthsync.sync.renewalFor
 import com.nutrition.healthsync.sync.sessionOperation
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,7 @@ internal class DailyRepository(
     private val api: HealthSyncApi = HealthSyncApi(),
     private val schedule: () -> Unit = { DiarySyncWorker.schedule(context) },
     private val widget: () -> Unit = { DiaryWidget.update(context) },
+    private val now: () -> Long = System::currentTimeMillis,
 ) : DiaryStore {
     private val app = context.applicationContext
     private val credentials by lazy { SecurePairingStore(app) }
@@ -44,7 +46,7 @@ internal class DailyRepository(
 
     private fun publish(pairing: Pairing?, queue: DiaryQueue?) {
         owner = if (pairing != null && queue != null) pairing.baseUrl to queue.base.account else null
-        visible.value = queue?.state() ?: DiaryState()
+        visible.value = queue?.state()?.copy(origin = checkNotNull(pairing).baseUrl) ?: DiaryState()
         // A broken launcher must not turn a committed Save into a duplicate on retry.
         runCatching { widget() }
     }
@@ -121,6 +123,14 @@ internal class DailyRepository(
     override suspend fun delete(entry: Entry) = edit { delete(entry) }
     override suspend fun measure(value: Measure) = edit { measure(value) }
 
+    override suspend fun changeWithUndo(before: Entry, after: Entry?): String {
+        val token = UUID.randomUUID().toString()
+        edit { changeWithUndo(before, after, token, now()) }
+        return token
+    }
+
+    override suspend fun undo(token: String) = edit { undo(token, now()) }
+
     override suspend fun favourite(food: Food) = edit {
         check(food.id.isNotBlank() && base.foods.any { it.id == food.id }) { "Refresh Foods and try again." }
         copy(favourites = if (food.id in favourites) favourites - food.id else favourites + food.id)
@@ -135,13 +145,14 @@ internal class DailyRepository(
     }
 
     override suspend fun lookup(barcode: String): Food? = onDisk {
+        val code = normalizedBarcode(barcode) ?: throw DiaryError("Check the barcode and try again.")
         fun cached(): Food? = local { _, _, current ->
             if (current == null) throw DiaryError(SIGN_IN)
-            current.base.foods.firstOrNull { it.barcode.isNotEmpty() && it.barcode == barcode }
+            current.base.foods.firstOrNull { normalizedBarcode(it.barcode) == code }
         }
         cached() ?: sessionOperation {
             cached() ?: json.decodeFromString<LookupResult>(post(json.encodeToString(
-                mapOf("action" to "lookup", "barcode" to barcode),
+                mapOf("action" to "lookup", "barcode" to code),
             ))).food
         }
     }
@@ -150,7 +161,7 @@ internal class DailyRepository(
         sessionOperation {
             synchronized(DiaryDisk.LOCK) {
                 publish(null, null)
-                disk.clear()
+                disk.forget(credentials.loadForDisconnect())
             }
             DiarySyncWorker.cancel(app)
         }
@@ -163,8 +174,9 @@ internal class DailyRepository(
                 queue != null
             }
             if (!bound) snapshot(date)
-            val sent = replay()
-            if (bound || sent) snapshot(date)
+            replay()
+            if (bound) snapshot(date)
+            refreshDirty()
         }
     }
 
@@ -180,15 +192,27 @@ internal class DailyRepository(
                 throw DiaryError(SIGN_IN)
             }
             val bound = cache.bind(pairing, fresh)
-            if (current == null && bound.accounts.first().queue.pending.isNotEmpty()) schedule()
+            val next = bound.accounts.first().queue
+            if ((current == null && next.pending.isNotEmpty()) ||
+                next.dirtyDates.any { it !in current?.dirtyDates.orEmpty() }) schedule()
             commit(bound, pairing)
         }
     }
 
-    internal suspend fun syncPending() = onDisk {
+    internal suspend fun syncPending(): Long = onDisk {
         sessionOperation {
-            val next = local { _, _, current -> current?.pending?.firstOrNull() }
-            if (next != null && replay()) snapshot(next.entry?.date ?: checkNotNull(next.measurement).date)
+            if (local { _, _, current -> current == null }) return@sessionOperation 0L
+            val wait = replay()
+            refreshDirty()
+            wait
+        }
+    }
+
+    // Each merge durably retires just the dates actually covered by that response.
+    private suspend fun refreshDirty() {
+        while (true) {
+            val date = local { _, _, queue -> queue?.dirtyDates?.firstOrNull() } ?: return
+            snapshot(date)
         }
     }
 
@@ -197,18 +221,20 @@ internal class DailyRepository(
         commit(cache.update(queue.update()), pairing)
     }
 
-    private suspend fun replay(): Boolean {
-        var sent = false
+    private suspend fun replay(): Long {
         while (true) {
             val change = local { cache, pairing, current ->
-                val queue = current ?: throw DiaryError(SIGN_IN)
-                val next = queue.pending.firstOrNull() ?: return sent
+                val time = now()
+                val queue = current?.releaseExpired(time) ?: throw DiaryError(SIGN_IN)
+                if (queue != current) commit(cache.update(queue), pairing)
+                val next = queue.pending.firstOrNull() ?: return 0L
+                val wait = queue.delayBeforeSend(time)
+                if (wait > 0) return wait
                 check(next.account == queue.base.account && next.entry?.id?.startsWith("local:") != true)
                 val started = queue.begin()
                 if (started != queue) disk.write(cache.update(started))
                 next
             }
-            sent = true
             val receipt = try {
                 json.decodeFromString<Receipt>(post(json.encodeToString(change)))
             } catch (error: ApiException) {
@@ -236,7 +262,7 @@ internal class DailyRepository(
                 synchronized(DiaryDisk.LOCK) {
                     publish(null, null)
                     val cache = disk.read()
-                    if (cache.grants.isNotEmpty()) disk.write(cache.copy(grants = emptySet()))
+                    if (cache.bound(credentials.load()) != null) disk.write(cache.copy(blocked = true))
                 }
             }
             throw error

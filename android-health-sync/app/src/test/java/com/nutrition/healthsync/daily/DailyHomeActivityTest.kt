@@ -11,10 +11,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.descendants
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.chip.Chip
 import com.nutrition.healthsync.MainActivity
 import com.nutrition.healthsync.R
 import com.nutrition.healthsync.SettingsActivity
 import java.time.LocalDate
+import java.util.TimeZone
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,6 +75,85 @@ class DailyHomeActivityTest {
     }
     private fun Host.nav() = views().filterIsInstance<BottomNavigationView>().first()
 
+    // Cross a local date boundary without waiting for midnight or changing the device clock.
+    private fun afterDateChange(before: Host.() -> Unit = {}, check: Host.(String) -> Unit) {
+        val original = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("GMT-12:00"))
+            val controller = Robolectric.buildActivity(Host::class.java).setup()
+            idle()
+            controller.get().before()
+            TimeZone.setDefault(TimeZone.getTimeZone("GMT+14:00"))
+            controller.get().check(LocalDate.now().toString())
+            controller.pause().stop().destroy()
+        } finally {
+            TimeZone.setDefault(original)
+        }
+    }
+
+    @Test
+    fun `midnight refreshes Today while foregrounded but does not move a diary selection`() {
+        afterDateChange { today ->
+            sendBroadcast(Intent(Intent.ACTION_DATE_CHANGED))
+            idle()
+            assertEquals(today, store.requests.last())
+            assertTrue(labels().contains(today.mealDate()))
+            tap("Previous day")
+            val selected = LocalDate.parse(today).minusDays(1).toString()
+            sendBroadcast(Intent(Intent.ACTION_DATE_CHANGED))
+            idle()
+            tap("Sync diary")
+            assertEquals(selected, store.requests.last())
+            assertTrue(labels().contains(selected.mealDate()))
+        }
+    }
+
+    @Test
+    fun `foreground sync rechecks Today before the date broadcast arrives`() {
+        afterDateChange { today ->
+            tap("Sync diary")
+            assertEquals(today, store.requests.last())
+            assertTrue(labels().contains(today.mealDate()))
+        }
+    }
+
+    @Test
+    fun `foreground scan in Foods follows Today unless a diary date was selected`() {
+        afterDateChange(before = { searchRecipes() }) { today ->
+            tap("Scan barcode")
+            assertEquals(today, store.requests.last())
+            assertTrue(labels().containsAll(listOf("Log for ${today.mealDate()}", "pie")))
+        }
+        afterDateChange(before = { tap("Previous day"); searchRecipes() }) {
+            val selected = LocalDate.parse(store.today).minusDays(1).toString()
+            sendBroadcast(Intent(Intent.ACTION_DATE_CHANGED))
+            idle()
+            tap("Sync diary")
+            assertEquals(selected, store.requests.last())
+            assertTrue(labels().contains("Log for ${selected.mealDate()}"))
+        }
+    }
+
+    private fun dialogLabels() = (ShadowDialog.getLatestDialog().window!!.decorView as ViewGroup)
+        .descendants.filterIsInstance<TextView>().map { it.text.toString() }.toList()
+
+    @Test
+    fun `foreground log rechecks Today before the date broadcast arrives`() {
+        afterDateChange { today ->
+            nav().selectedItemId = R.id.daily_home_log
+            idle()
+            assertTrue(dialogLabels().any { it.endsWith(today.mealDate()) })
+        }
+    }
+
+    @Test
+    fun `foreground copy targets Today before the date broadcast arrives`() {
+        afterDateChange { today ->
+            tap("Copy lunch")
+            assertTrue(dialogLabels().contains("To ${today.mealDate()}"))
+        }
+    }
+
     @Test
     fun `today shows nutrition, distinguishes zero steps, and routes health warning`() {
         val activity = Robolectric.buildActivity(Host::class.java).setup().get()
@@ -125,6 +206,72 @@ class DailyHomeActivityTest {
         }
     }
 
+    private fun Host.searchRecipes() {
+        nav().selectedItemId = R.id.daily_home_foods
+        views().filterIsInstance<EditText>().first().setText("pie")
+        tap("Recipes")
+    }
+
+    private fun Host.assertFreshSearch() {
+        assertEquals("", views().filterIsInstance<EditText>().first().text.toString())
+        assertEquals("All", views().filterIsInstance<Chip>().single { it.isChecked }.text.toString())
+        assertTrue(labels().contains("Apple"))
+    }
+
+    @Test
+    fun `foods keeps search only for the current owner on the same tab`() {
+        with(Robolectric.buildActivity(Host::class.java).setup().get()) {
+            searchRecipes()
+            val original = store.state.value
+            store.state.value = original.copy(pending = 1)
+            idle()
+            assertTrue(labels().contains("pie"))
+            store.state.value = original.copy(origin = "other")
+            idle()
+            assertFreshSearch()
+            searchRecipes()
+            store.state.value = store.state.value.copy(snapshot = original.snapshot.copy(account = "2"))
+            idle()
+            assertFreshSearch()
+        }
+    }
+
+    @Test
+    fun `signing out while away from foods clears the search even for a returning account`() {
+        val controller = Robolectric.buildActivity(Host::class.java).setup()
+        with(controller.get()) {
+            searchRecipes()
+            nav().selectedItemId = R.id.daily_home_settings
+            controller.pause().stop()
+            val original = store.state.value
+            store.state.value = DiaryState()
+            idle()
+            store.state.value = original
+            controller.restart().start().resume()
+            idle()
+            nav().selectedItemId = R.id.daily_home_foods
+            assertFreshSearch()
+        }
+    }
+
+    @Test
+    fun `foods restores a search only for the matching owner`() {
+        val controller = Robolectric.buildActivity(Host::class.java).setup()
+        controller.get().searchRecipes()
+        controller.recreate()
+        idle()
+        with(controller.get()) {
+            assertTrue(labels().contains("pie"))
+            assertTrue(views().filterIsInstance<Chip>().single { it.isChecked }.text == "Recipes")
+            store.state.value = store.state.value.copy(origin = "other")
+            idle()
+            searchRecipes()
+        }
+        controller.recreate()
+        idle()
+        controller.get().assertFreshSearch()
+    }
+
     @Test
     fun `copy is available even if the editor must fetch an older source day`() {
         with(Robolectric.buildActivity(Host::class.java).setup().get()) {
@@ -132,6 +279,24 @@ class DailyHomeActivityTest {
             nav().selectedItemId = R.id.daily_home_diary
             assertTrue(views().any { it.contentDescription == "Copy dinner" })
             assertTrue(labels().contains("Protein 1 g · Carbs 29 g · Fat 0 g"))
+        }
+    }
+
+    @Test
+    fun `pending changes explain provisional goals even when sync fails`() {
+        with(Robolectric.buildActivity(Host::class.java).setup().get()) {
+            val day = store.day.copy(goal = null, proteinGoal = null)
+            val snapshot = store.state.value.snapshot.copy(days = listOf(day))
+            store.state.value = store.state.value.copy(pending = 1, snapshot = snapshot)
+            idle()
+            assertTrue(labels().any { it.contains("Goals are provisional until sync completes.") })
+            assertTrue(labels().contains("kcal eaten"))
+            assertFalse(labels().contains("kcal remaining"))
+            assertFalse(labels().contains("No calorie goal"))
+            store.offline = true
+            tap("Sync now")
+            assertTrue(labels().any { it.contains("Offline") })
+            assertTrue(labels().any { it.contains("Goals are provisional until sync completes.") })
         }
     }
 
@@ -173,6 +338,20 @@ class DailyHomeActivityTest {
         repeat(2) { ViewCompat.dispatchApplyWindowInsets(root, bars) }
         assertEquals(50, root.paddingTop)
         assertEquals(32, root.paddingBottom)
+    }
+
+    @Test
+    fun `discard confirmation cannot target the same account number on a different server`() {
+        with(Robolectric.buildActivity(Host::class.java).setup().get()) {
+            store.state.value = store.state.value.copy(problems = listOf("Lunch was edited elsewhere"))
+            nav().selectedItemId = R.id.daily_home_settings
+            tap("Discard local change")
+            store.state.value = store.state.value.copy(origin = "other")
+            idle()
+            ShadowDialog.getLatestDialog().findViewById<View>(android.R.id.button1).performClick()
+            idle()
+            assertTrue(store.discarded.isEmpty())
+        }
     }
 
     @Test

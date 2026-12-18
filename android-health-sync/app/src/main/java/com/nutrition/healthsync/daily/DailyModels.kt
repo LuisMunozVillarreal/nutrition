@@ -27,6 +27,8 @@ data class Entry(
     val meal: String = "",
     val food: Food = Food(),
     val quantity: Double = 1.0,
+    val sourceId: String = "",
+    val sourceRevision: String = "",
 )
 
 @Serializable
@@ -42,7 +44,13 @@ data class Day(
 )
 
 @Serializable
-data class Measure(val date: String = "", val weight: Double = 0.0, val bodyFat: Double? = null)
+data class Measure(
+    val date: String = "",
+    val weight: Double = 0.0,
+    val bodyFat: Double? = null,
+    val observedAt: String = "",
+    val submissionId: String = "",
+)
 
 @Serializable
 data class Snapshot(
@@ -59,7 +67,11 @@ data class DiaryState(
     val pending: Int = 0,
     val problems: List<String> = emptyList(),
     val signedIn: Boolean = false,
+    val origin: String = "",
 )
+
+internal val DiaryState.ownerKey: String
+    get() = if (signedIn) "$origin|${snapshot.account}" else ""
 
 @Serializable
 data class LabelDraft(
@@ -77,6 +89,8 @@ interface DiaryStore {
     suspend fun refresh(date: String)
     suspend fun save(entries: List<Entry>)
     suspend fun delete(entry: Entry)
+    suspend fun changeWithUndo(before: Entry, after: Entry?): String = error("Undo unavailable")
+    suspend fun undo(token: String): Unit = error("Undo unavailable")
     suspend fun measure(value: Measure)
     suspend fun favourite(food: Food)
     suspend fun lookup(barcode: String): Food?

@@ -7,9 +7,14 @@ import com.nutrition.healthsync.network.HealthSyncApi
 import com.nutrition.healthsync.network.HealthSyncJson
 import com.nutrition.healthsync.storage.Pairing
 import com.nutrition.healthsync.storage.SecurePairingStore
+import com.nutrition.healthsync.sync.SyncCoordinator
+import com.nutrition.healthsync.sync.sessionOperation
 import java.io.IOException
 import java.security.Security
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -39,7 +44,7 @@ class DailyRepositoryTest {
         accessExpiresAt = Instant.now().epochSecond + 600)
     private val json = HealthSyncJson.codec
     private val date = "2026-12-18"
-    private val food = Food(id = "30", name = "Private oats", barcode = "000301")
+    private val food = Food(id = "30", name = "Private oats", barcode = "0036000291452")
     private val entry = Entry(date = date, meal = "breakfast", food = food)
     private var snapshot = Snapshot("7", listOf(food), listOf(Day(date)))
     private var serve: (JsonObject) -> Pair<Int, String> = { 200 to json.encodeToString(snapshot) }
@@ -82,6 +87,7 @@ class DailyRepositoryTest {
         assertTrue(runCatching { restored.refresh(date) }.exceptionOrNull() is IllegalStateException)
         assertEquals(repo.state.value, restored.state.value)
         assertEquals(food, restored.lookup(food.barcode))
+        assertEquals(food, restored.lookup("00036000291452"))
         credentials.save(pairing.copy(refreshToken = "b".repeat(43)))
         assertTrue(runCatching { restored.refresh(date) }.isFailure)
         assertEquals(DiaryState(), restored.state.value)
@@ -149,6 +155,80 @@ class DailyRepositoryTest {
         assertEquals(snapshot, restored.state.value.snapshot)
     }
 
+    @Test fun `undo holds edits and deletes through restart without recreating or rounding a meal`() = runBlocking {
+        val saved = entry.copy(id = "42", revision = "r1", quantity = 1.3,
+            food = food.copy(id = "", kcal = 11.0 / 1.3, serving = "Historical portion"))
+        snapshot = snapshot.copy(days = listOf(Day(date, 1800.0, entries = listOf(saved))))
+        val repo = repository()
+        repo.refresh(date)
+        val token = repo.changeWithUndo(saved, saved.copy(quantity = 2.0))
+        assertTrue(scheduled > 0)
+        assertEquals(2.0, repo.state.value.snapshot.days.single().entries.single().quantity, 0.0)
+        val restarted = repository()
+        restarted.refresh(date)
+        assertTrue(calls.none { it["entry"] != null })
+        restarted.undo(token)
+        assertEquals(snapshot, restarted.state.value.snapshot)
+        assertTrue(runCatching { restarted.undo(token) }.isFailure)
+        val delete = restarted.changeWithUndo(saved, null)
+        restarted.syncPending()
+        assertTrue(restarted.state.value.snapshot.days.single().entries.isEmpty())
+        restarted.save(listOf(entry))
+        restarted.undo(delete)
+        assertEquals(saved, restarted.state.value.snapshot.days.single().entries.first())
+        assertEquals(1, restarted.state.value.pending)
+        assertTrue(calls.none { it["entry"] != null })
+    }
+
+    @Test fun `expired delete replays once after restart and rejected delete cannot undo as a create`() = runBlocking {
+        var time = 100L
+        fun open() = DailyRepository(context, api, { scheduled++ }, { widgets++ }, now = { time })
+        val saved = entry.copy(id = "6", revision = "r1", quantity = 1.3)
+        snapshot = snapshot.copy(days = listOf(Day(date, 1800.0, entries = listOf(saved))))
+        val repo = open()
+        repo.refresh(date)
+        val token = repo.changeWithUndo(saved, null)
+        val reopened = open()
+        time += 4000
+        assertEquals(6000L, reopened.syncPending())
+        assertTrue(calls.none { it["entry"] != null })
+        time += 6000
+        serve = { if (it["entry"] != null) 409 to "{}" else 200 to json.encodeToString(snapshot) }
+        assertEquals(0L, reopened.syncPending())
+        assertTrue(runCatching { reopened.undo(token) }.isFailure)
+        assertEquals(1, reopened.state.value.problems.size)
+        reopened.discardConflict(0)
+        reopened.syncPending()
+        assertEquals(snapshot, reopened.state.value.snapshot)
+        val change = calls.single { it["entry"] != null }
+        assertEquals("delete", change.getValue("action").jsonPrimitive.content)
+        assertEquals(saved, json.decodeFromString<Entry>(change.getValue("entry").toString()))
+    }
+
+    @Test fun `undo during ID assignment removes only the dependent delete`() = runBlocking {
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(entry))
+        val draft = repo.state.value.snapshot.days.single().entries.single()
+        val saved = entry.copy(id = "55", revision = "confirmed")
+        var token = ""
+        serve = { body ->
+            if (body["entry"] != null) {
+                check(body.getValue("action").jsonPrimitive.content == "save")
+                token = runBlocking { repo.changeWithUndo(draft, null) }
+                snapshot = snapshot.copy(days = listOf(Day(date, entries = listOf(saved))))
+                200 to json.encodeToString(Receipt(saved.id, saved.revision))
+            } else 200 to json.encodeToString(snapshot)
+        }
+        repo.syncPending()
+        assertTrue(repo.state.value.snapshot.days.single().entries.isEmpty())
+        repo.undo(token)
+        repo.syncPending()
+        assertEquals(1, calls.count { it["entry"] != null })
+        assertEquals(snapshot, repo.state.value.snapshot)
+        assertEquals(0, repo.state.value.pending)
+    }
+
     @Test fun `new work remains scheduled if a save races the end of a running worker`() {
         androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(context,
             androidx.work.Configuration.Builder().setExecutor(androidx.work.testing.SynchronousExecutor()).build())
@@ -189,6 +269,7 @@ class DailyRepositoryTest {
         assertTrue(calls.none { it["entry"] != null })
         assertEquals(0, repo.state.value.pending)
         assertEquals(snapshot, repo.state.value.snapshot)
+        assertEquals("https://other.example.com|7", repo.state.value.ownerKey)
     }
 
     @Test fun `a local edit during upload is not lost and conflicts do not block measurements`() = runBlocking {
@@ -234,6 +315,44 @@ class DailyRepositoryTest {
         assertEquals(1, calls.count { it["measurement"] != null })
     }
 
+    @Test fun `retry after last receipt refreshes all uncovered days including the move origin once`() = runBlocking {
+        val saved = entry.copy(id = "15", revision = "old")
+        val destination = "2026-09-01"
+        val third = "2026-11-05"
+        snapshot = snapshot.copy(days = listOf(Day(date, 1800.0, entries = listOf(saved))))
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(saved.copy(date = destination), entry.copy(date = third)))
+        val requested = mutableListOf<String>()
+        var fail = true
+        serve = { body ->
+            if (body["entry"] != null) {
+                val id = body.getValue("entry").jsonObject.getValue("id").jsonPrimitive.content.ifEmpty { "16" }
+                200 to json.encodeToString(Receipt(id, "new"))
+            } else {
+                val target = body.getValue("date").jsonPrimitive.content
+                if (fail) throw IOException()
+                requested += target
+                val days = if (target == date) listOf(Day(date, 1700.0)) else listOf(
+                    Day(destination, 1900.0, entries = listOf(saved.copy(date = destination, revision = "new"))),
+                    Day(third, 2000.0, entries = listOf(entry.copy(date = third, id = "16", revision = "new"))),
+                )
+                200 to json.encodeToString(snapshot.copy(days = days))
+            }
+        }
+        assertTrue((runCatching { repo.syncPending() }.exceptionOrNull() as DiaryError).retry)
+        assertEquals(0, repo.state.value.pending)
+        assertTrue(repo.state.value.snapshot.days.all { it.goal == null })
+        fail = false
+        val restored = repository()
+        restored.syncPending()
+        restored.syncPending()
+        assertEquals(2, requested.size)
+        assertTrue(date in requested)
+        assertEquals(2, calls.count { it["entry"] != null })
+        assertTrue(restored.state.value.snapshot.days.all { it.goal != null })
+    }
+
     @Test fun `temporary keystore failure retries the worker without losing edits`() = runBlocking {
         val repo = repository()
         repo.refresh(date)
@@ -251,6 +370,65 @@ class DailyRepositoryTest {
         assertEquals(1, repo.state.value.pending)
     }
 
+    private fun coordinator() = SyncCoordinator(context).also {
+        it.javaClass.getDeclaredField("api").apply { isAccessible = true }.set(it, api)
+    }
+
+    @Test fun `cancelling Settings during revoke clears only the denied account before the next session`() = runBlocking {
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(context,
+            androidx.work.Configuration.Builder().setExecutor(androidx.work.testing.SynchronousExecutor()).build())
+        val release = CountDownLatch(1)
+        try {
+            val repo = repository()
+            repo.refresh(date)
+            repo.save(listOf(entry))
+            val archived = DiaryDisk(context).read().accounts.single()
+            credentials.save(pairing.copy(baseUrl = "https://other.example.com", refreshToken = "b".repeat(43)))
+            repo.refresh(date)
+            repo.save(listOf(entry.copy(quantity = 2.0)))
+            serve = { 403 to "{}" }
+            assertTrue(runCatching { repo.refresh(date) }.isFailure)
+            assertEquals(2, DiaryDisk(context).read().accounts.size)
+            DiarySyncWorker.schedule(context)
+            val revoking = CountDownLatch(1)
+            serve = {
+                revoking.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+                200 to "{}"
+            }
+            val disconnect = async(Dispatchers.IO) { coordinator().disconnect() }
+            assertTrue(revoking.await(10, TimeUnit.SECONDS))
+            disconnect.cancel()
+            val next = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                sessionOperation { credentials.load() to DiaryDisk(context).read() }
+            }
+            assertFalse(next.isCompleted)
+            release.countDown()
+            disconnect.join()
+            val (credential, cache) = next.await()
+            assertNull(credential)
+            assertEquals(listOf(archived), cache.accounts)
+            assertNull(cache.current(pairing))
+            assertTrue(androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(DiarySyncWorker.NAME)
+                .first().all { it.state.isFinished })
+        } finally {
+            release.countDown()
+            androidx.work.testing.WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
+    @Test fun `a failed local wipe never clears credentials`() = runBlocking {
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(entry))
+        val diary = java.io.File(context.noBackupFilesDir, "diary-v1")
+        diary.writeBytes(byteArrayOf(1))
+        serve = { 200 to "{}" }
+        assertTrue(runCatching { coordinator().disconnect() }.isFailure)
+        assertEquals(pairing, credentials.load())
+        assertTrue(diary.exists())
+    }
+
     @Test fun `disconnect wipes private local data and cancels pending uploads`() = runBlocking {
         androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(context,
             androidx.work.Configuration.Builder().setExecutor(androidx.work.testing.SynchronousExecutor()).build())
@@ -258,7 +436,6 @@ class DailyRepositoryTest {
             val store = DailyRepository(context, api, widget = { widgets++ })
             store.refresh(date)
             store.save(listOf(entry))
-            credentials.clear()
             store.disconnect()
             assertEquals(DiaryState(), store.state.value)
             assertTrue(context.noBackupFilesDir.listFiles()!!.none { it.name.startsWith("diary") })

@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, cast
 from uuid import UUID
@@ -71,6 +71,14 @@ def _number(value: Any) -> float:
 def _measure(user: User, data: dict[str, Any]) -> tuple[int, str]:
     """Record a weight with optional explicitly measured body fat."""
     when = diary_date(data["date"])
+    observed = data.get("observedAt", "")
+    if observed != "" and not re.fullmatch(
+        rf"{when.isoformat()}T\d\d:\d\d"
+        r"(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:[0-5]\d)",
+        observed,
+    ):
+        raise ValueError
+    instant = datetime.fromisoformat(observed) if observed else None
     body = data.get("bodyFat")
     row = Measurement.objects.create(
         user=user,
@@ -91,7 +99,7 @@ def _measure(user: User, data: dict[str, Any]) -> tuple[int, str]:
     )
     # Web measurements use auto_now_add for the measurement date. Backdating
     # must also rebuild the fallback as of that date, not today's latest value.
-    row.created_at = timezone.localtime(row.created_at).replace(
+    row.created_at = instant or timezone.localtime(row.created_at).replace(
         year=when.year, month=when.month, day=when.day
     )
     if body is None:
@@ -176,6 +184,48 @@ def _locked_item(
         locks.clear_markers()
 
 
+def _entry_basis(
+    user: User, data: dict[str, Any], day: Day, using: str
+) -> tuple[Intake, Intake | Serving]:
+    """Use locked history for edits and copies, the catalogue for new logs."""
+    source_id = data.get("sourceId", "")
+    revision = data.get("sourceRevision", "")
+    if data.get("id", "") != "":
+        if source_id != "" or revision != "":
+            raise ValueError
+        item = _locked_item(user, data, day, using)
+        return item, item
+    if data.get("revision", "") != "":
+        raise ValueError
+    if source_id != "" or revision != "":
+        if not isinstance(revision, str) or not revision:
+            raise ValueError
+        source = _locked_item(
+            user, {"id": source_id, "revision": revision}, day, using
+        )
+        return Intake(food_id=source.food_id), source
+    serving = _serving(user, data["food"])
+    return Intake(food=serving), serving
+
+
+def _apply_nutrients(
+    item: Intake, source: Intake | Serving, quantity: Decimal
+) -> None:
+    """Validate scaled totals before saving, even on SQLite without bounds."""
+    basis = (source.num_servings or 1) if isinstance(source, Intake) else 1
+    for field in NUTRIENT_LIST:
+        value = getattr(source, field)
+        if value is not None:
+            total = (value * quantity / basis).quantize(Decimal("0.01"))
+            cast(models.DecimalField, Intake._meta.get_field(field)).clean(
+                total, None
+            )
+        else:
+            total = None
+        if isinstance(source, Intake):
+            setattr(item, field, total)
+
+
 def _entry_change(
     user: User, payload: dict[str, Any], using: str
 ) -> tuple[int, str]:
@@ -197,25 +247,12 @@ def _entry_change(
         day = Day.objects.get(plan__user=user, day=when)
     except Day.DoesNotExist:
         day = ensure_day(user, when)
-    if data.get("id", "") != "":
-        item = _locked_item(user, data, day, using)
-    else:
-        if data.get("revision", "") != "":
-            raise ValueError
-        item = Intake()
-    serving = _serving(user, data["food"])
-    # Allow normal serving rounding but reject overflow before signals write
-    # the intake or its derived day totals (SQLite lacks NUMERIC bounds).
-    for field in NUTRIENT_LIST:
-        total = (getattr(serving, field) or Decimal(0)) * quantity
-        cast(models.DecimalField, Intake._meta.get_field(field)).clean(
-            total.quantize(Decimal("0.01")), None
-        )
-    item.food = serving
+    item, source = _entry_basis(user, data, day, using)
+    _apply_nutrients(item, source, quantity)
     item.day = day
     item.num_servings = quantity
     item.meal = meal
-    item.save()
+    item.save(preserve_nutrients=isinstance(source, Intake))
     return item.pk, item.updated_at.isoformat()
 
 

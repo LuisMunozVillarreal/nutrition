@@ -7,6 +7,7 @@ import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
@@ -19,39 +20,67 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class MealEditor(
+class MealEditor internal constructor(
     private val activity: AppCompatActivity,
     private val store: DiaryStore,
+    private val capture: FoodCapture,
     private val onSaved: (String) -> Unit,
 ) {
-    private val capture = FoodCapture(activity)
+    constructor(activity: AppCompatActivity, store: DiaryStore, onSaved: (String) -> Unit) :
+        this(activity, store, FoodCapture(activity), onSaved)
+
+    private val retained = ViewModelProvider(activity)[MealEditorState::class.java]
     private val state get() = store.state.value
     private var current: MealForm? = null
 
     init {
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
-                current?.dialog?.dismiss()
+                val form = current
                 current = null
+                form?.dialog?.dismiss()
             }
         })
+        retained.review?.let { draft ->
+            if (draft.owner.isNotEmpty() && draft.owner == state.ownerKey) showReview(draft)
+            else discardReview()
+        }
+        activity.lifecycleScope.launch {
+            store.state.collect { latest ->
+                val form = current ?: return@collect
+                if (form.account != latest.ownerKey) {
+                    discardReview()
+                    form.dialog.dismiss()
+                }
+            }
+        }
+    }
+
+    private fun discardReview() {
+        capture.cancel()
+        retained.review?.capture?.clear()
+        retained.review = null
     }
 
     private fun text(id: Int, vararg values: Any) = activity.getString(id, *values)
     private fun form(title: Int, action: Int? = null): MealForm {
+        if (current != null) discardReview()
         current?.dialog?.dismiss()
-        return MealForm(activity, state.snapshot.account, title, action).also { next ->
+        return MealForm(activity, state.ownerKey, title, action).also { next ->
             current = next
             next.dialog.setOnDismissListener {
                 next.pendingRead?.cancel()
-                if (current === next) current = null
+                if (current === next) {
+                    discardReview()
+                    current = null
+                }
             }
         }
     }
 
     private fun active(account: String): Boolean {
         if (activity.isFinishing || activity.isDestroyed) return false
-        if (account == state.snapshot.account) return true
+        if (account.isNotEmpty() && account == state.ownerKey) return true
         dailyMessage(activity, text(R.string.meal_editor_sign_in))
         return false
     }
@@ -60,14 +89,14 @@ class MealEditor(
         (error as? IllegalStateException)?.message ?: text(R.string.meal_editor_failure)
 
     // Keep corrections available after a failed write. Only the accepting form may finish it.
-    private fun MealForm.commit(write: suspend () -> Unit, success: () -> Unit) {
+    private fun <T> MealForm.commit(write: suspend () -> T, success: (T) -> Unit) {
         if (busy || !dialog.isShowing || !active(account)) return
         busy = true
         submit?.isEnabled = false
         activity.lifecycleScope.launch {
             try {
-                write()
-                if (dialog.isShowing && active(account)) success()
+                val result = write()
+                if (dialog.isShowing && active(account)) success(result)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -79,11 +108,19 @@ class MealEditor(
         }
     }
 
-    private fun MealForm.save(entries: List<Entry>, original: Entry? = null) {
+    private fun MealForm.save(entries: List<Entry>) {
         commit({ store.save(entries) }) {
             dialog.dismiss()
             onSaved(entries.first().date)
-            if (original != null) offerUndo(account, original, entries.single())
+        }
+    }
+
+    private fun MealForm.change(before: Entry, after: Entry?) {
+        commit({ store.changeWithUndo(before, after) }) { token ->
+            dialog.dismiss()
+            onSaved(after?.date ?: before.date)
+            val message = if (after == null) R.string.meal_editor_deleted else R.string.meal_editor_updated
+            offerUndo(account, before.date, message, token)
         }
     }
 
@@ -161,9 +198,13 @@ class MealEditor(
             else form(R.string.meal_editor_add, R.string.meal_editor_add)
         val body = form.body
         var target = entry.meal
+        var date = entry.date
         val food = entry.food
         body.mealLabel(food.name, true)
-        body.mealLabel("${food.serving} · ${entry.date.mealDate()}")
+        if (editing) {
+            body.mealLabel(food.serving)
+            body.mealDateButton(date, { text(R.string.meal_editor_date, it) }) { date = it }
+        } else body.mealLabel("${food.serving} · ${date.mealDate()}")
         val count = body.mealField(R.string.meal_editor_quantity, entry.quantity.mealText(), numeric = true)
         val total = body.mealLabel("").apply {
             setBackgroundResource(R.drawable.dash_tile_mint)
@@ -194,40 +235,28 @@ class MealEditor(
         }
         if (editing) {
             body.mealAction(text(R.string.meal_editor_delete)) {
-                form.commit({ store.delete(entry) }) {
-                    form.dialog.dismiss()
-                    onSaved(entry.date)
-                    offerUndo(form.account, entry, null)
-                }
+                form.change(entry, null)
             }.setTextColor(activity.getColor(R.color.error))
         }
         form.show {
             val amount = count.quantity() ?: return@show
-            form.save(listOf(entry.copy(meal = target, quantity = amount)), entry.takeIf { editing })
+            val after = entry.copy(date = date, meal = target, quantity = amount)
+            if (editing) form.change(entry, after) else form.save(listOf(after))
         }
     }
 
-    private fun offerUndo(account: String, before: Entry, after: Entry?) {
-        val message = if (after == null) R.string.meal_editor_deleted else R.string.meal_editor_updated
-        Snackbar.make(activity.findViewById(android.R.id.content), message, Snackbar.LENGTH_LONG)
+    private fun offerUndo(account: String, date: String, message: Int, token: String) {
+        Snackbar.make(activity.findViewById(android.R.id.content), message, 4_000)
             .setAction(R.string.meal_editor_undo) {
                 if (!active(account)) return@setAction
                 activity.lifecycleScope.launch {
                     try {
-                        val restored = if (after == null) before.copy(id = "", revision = "") else {
-                            // A synced edit has a new revision. Never overwrite another edit with Undo.
-                            val latest = state.snapshot.days.flatMap { it.entries }.find { it.id == before.id }
-                            check(latest != null && latest.copy(revision = after.revision) == after) {
-                                text(R.string.meal_editor_changed)
-                            }
-                            before.copy(revision = latest.revision)
-                        }
-                        store.save(listOf(restored))
-                        if (active(account)) onSaved(before.date)
+                        store.undo(token)
+                        if (active(account)) onSaved(date)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        dailyMessage(activity, failure(error))
+                        if (active(account)) dailyMessage(activity, failure(error))
                     }
                 }
             }.show()
@@ -291,7 +320,9 @@ class MealEditor(
             }
             if (portions.isEmpty()) return@show
             val entries = portions.map { (entry, field) ->
-                Entry(date = to, meal = target, food = entry.food, quantity = field.quantity() ?: return@show)
+                val copy = Entry(date = to, meal = target, food = entry.food, quantity = field.quantity() ?: return@show)
+                if (entry.revision.isBlank() || entry.id.isBlank()) copy
+                else copy.copy(sourceId = entry.id, sourceRevision = entry.revision)
             }
             form.save(entries)
         }
@@ -299,7 +330,7 @@ class MealEditor(
     }
 
     fun scan(date: String, meal: String? = null) {
-        val account = state.snapshot.account
+        val account = state.ownerKey
         val source = current
         capture.scan { barcode ->
             if (active(account) && current === source && (source == null || source.dialog.isShowing)) {
@@ -308,9 +339,28 @@ class MealEditor(
         }
     }
 
-    internal fun lookup(date: String, meal: String, barcode: String) {
+    internal fun lookup(date: String, meal: String, raw: String) {
+        val barcode = normalizedBarcode(raw)
         val form = form(R.string.meal_editor_checking)
         val body = form.body
+        fun fallback(message: String?) {
+            form.dialog.setTitle(text(R.string.meal_editor_check))
+            body.removeAllViews()
+            if (message != null) body.mealLabel(message)
+            val code = body.mealField(R.string.capture_barcode, raw)
+            if (message == null) code.invalid(R.string.meal_editor_bad_code)
+            body.mealAction(text(if (message == null) R.string.meal_editor_check else R.string.meal_editor_retry)) {
+                if (active(form.account)) lookup(date, meal, code.content())
+            }
+            body.mealAction(text(R.string.meal_editor_manual)) {
+                if (active(form.account)) review(date, meal, LabelDraft(barcode = code.content()))
+            }
+        }
+        if (barcode == null) {
+            fallback(null)
+            form.show()
+            return
+        }
         body.mealLabel(barcode, true)
         val progress = LinearProgressIndicator(activity).apply { isIndeterminate = true }
         body.addView(progress)
@@ -321,17 +371,7 @@ class MealEditor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (form.dialog.isShowing && active(form.account)) {
-                    progress.isVisible = false
-                    form.dialog.setTitle(text(R.string.meal_editor_check))
-                    body.mealLabel(failure(error))
-                    body.mealAction(text(R.string.meal_editor_retry)) {
-                        if (active(form.account)) lookup(date, meal, barcode)
-                    }
-                    body.mealAction(text(R.string.meal_editor_manual)) {
-                        if (active(form.account)) review(date, meal, LabelDraft(barcode = barcode))
-                    }
-                }
+                if (form.dialog.isShowing && active(form.account)) fallback(failure(error))
                 return@launch
             }
             if (!form.dialog.isShowing || !active(form.account)) return@launch
@@ -345,31 +385,40 @@ class MealEditor(
     }
 
     internal fun review(date: String, meal: String, draft: LabelDraft, noMatch: Boolean = false) {
+        showReview(MealDraft(state.ownerKey, date, meal, draft, noMatch))
+    }
+
+    private fun showReview(session: MealDraft) {
+        val draft = session.initial
         val title = if (draft.barcode.isBlank()) R.string.meal_editor_new else R.string.meal_editor_review
         val form = form(title, R.string.meal_editor_create)
+        retained.review = session
         val body = form.body
-        var target = meal
-        if (draft.barcode.isNotBlank()) {
-            body.mealLabel(draft.barcode)
-            if (noMatch) body.mealLabel(text(R.string.meal_editor_no_match))
+        fun field(label: Int, value: String, numeric: Boolean = false) =
+            session.bind(body.mealField(label, value, numeric), label)
+        if (session.noMatch) body.mealLabel(text(R.string.meal_editor_no_match))
+        val code = field(R.string.capture_barcode, draft.barcode).apply {
+            endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
+            helperText = text(R.string.meal_editor_optional)
         }
         val read = body.mealAction(text(R.string.meal_editor_read)) {}
-        val name = body.mealField(R.string.meal_editor_name, draft.name)
-        val serving = body.mealField(R.string.meal_editor_serving, draft.serving).apply {
+        val name = field(R.string.meal_editor_name, draft.name)
+        val serving = field(R.string.meal_editor_serving, draft.serving).apply {
             helperText = text(R.string.meal_editor_serving_example)
         }
         body.mealLabel(text(R.string.meal_editor_per), true)
-        fun nutrient(label: Int, value: Double?) = body.mealField(label, value?.mealText().orEmpty(), true)
+        fun nutrient(label: Int, value: Double?) = field(label, value?.mealText().orEmpty(), true)
         val kcal = nutrient(R.string.meal_editor_energy, draft.kcal)
         val protein = nutrient(R.string.meal_editor_protein, draft.protein)
         val carbs = nutrient(R.string.meal_editor_carbs, draft.carbs)
         val fat = nutrient(R.string.meal_editor_fat, draft.fat)
-        body.mealLabel(date.mealDate(), true)
-        body.mealChoices(mealOptions, target) { target = it }
-        val count = body.mealField(R.string.meal_editor_quantity, "1", true)
-        read.setOnClickListener {
-            if (!active(form.account) || form.busy) return@setOnClickListener
-            capture.labels(draft.barcode) { result ->
+        body.mealLabel(session.date.mealDate(), true)
+        body.mealChoices(mealOptions, session.meal) { session.meal = it }
+        val count = field(R.string.meal_editor_quantity, "1", true)
+        fun photos() {
+            if (!active(form.account) || form.busy) return
+            val pending = session.capture ?: CaptureSession().also { session.capture = it }
+            capture.labels(code.content(), pending, { session.capture = null }) { result ->
                 if (!form.dialog.isShowing || !active(form.account)) return@labels
                 if (result.name.isNotBlank()) name.editText!!.setText(result.name)
                 serving.editText!!.setText(result.serving)
@@ -380,6 +429,7 @@ class MealEditor(
                 fat.editText!!.setText(result.fat?.mealText().orEmpty())
             }
         }
+        read.setOnClickListener { photos() }
         fun TextInputLayout.required(): String? {
             val label = content()
             return when {
@@ -390,7 +440,19 @@ class MealEditor(
             }
         }
         fun TextInputLayout.number() = mealNumber(content()) ?: invalid(R.string.meal_editor_invalid)
+        fun saveDraft(entry: Entry?) {
+            form.commit({ retained.save(store, session, entry) }) {
+                retained.review = null
+                form.dialog.dismiss()
+                onSaved(session.date)
+            }
+        }
         form.show {
+            val barcode = if (code.content().isEmpty()) "" else normalizedBarcode(code.content())
+            if (barcode == null) {
+                code.invalid(R.string.meal_editor_bad_code)
+                return@show
+            }
             val food = Food(
                 name = name.required() ?: return@show,
                 serving = serving.required() ?: return@show,
@@ -398,10 +460,12 @@ class MealEditor(
                 protein = protein.number() ?: return@show,
                 carbs = carbs.number() ?: return@show,
                 fat = fat.number() ?: return@show,
-                barcode = draft.barcode,
+                barcode = barcode,
             )
             val servings = count.quantity() ?: return@show
-            form.save(listOf(Entry(date = date, meal = target, food = food, quantity = servings)))
+            saveDraft(Entry(date = session.date, meal = session.meal, food = food, quantity = servings))
         }
+        if (session.saving != null) saveDraft(null)
+        if (session.capture != null) photos()
     }
 }

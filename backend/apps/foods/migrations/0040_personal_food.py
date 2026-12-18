@@ -3,6 +3,22 @@
 import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
+from django.db.migrations.exceptions import IrreversibleError
+
+
+def protect_personal_foods(apps, schema_editor):
+    """Keep parent foods and their servings private on rollback."""
+    personal_food = apps.get_model("foods", "PersonalFood")
+    if schema_editor.connection.vendor == "postgresql":
+        # Take the DROP lock before checking for concurrent inserts.
+        schema_editor.execute(
+            "LOCK TABLE foods_personalfood IN ACCESS EXCLUSIVE MODE"
+        )
+    if personal_food.objects.using(schema_editor.connection.alias).exists():
+        raise IrreversibleError(
+            "Cannot drop PersonalFood while private foods exist. "
+            "Their parent foods and servings would become public."
+        )
 
 
 class Migration(migrations.Migration):
@@ -44,5 +60,18 @@ class Migration(migrations.Migration):
                 "abstract": False,
             },
             bases=("foods.food",),
+        ),
+        migrations.AlterField(
+            model_name="recipeingredient",
+            name="food",
+            field=models.ForeignKey(
+                limit_choices_to={"food__personalfood__isnull": True},
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="recipes",
+                to="foods.serving",
+            ),
+        ),
+        migrations.RunPython(
+            migrations.RunPython.noop, protect_personal_foods
         ),
     ]

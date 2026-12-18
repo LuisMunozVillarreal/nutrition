@@ -2,6 +2,7 @@ package com.nutrition.healthsync.daily
 
 import android.net.Uri
 import android.text.InputType
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts.GetMultipleContents
 import androidx.activity.result.contract.ActivityResultContracts.TakePicture
 import androidx.appcompat.app.AppCompatActivity
@@ -16,32 +17,44 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.nutrition.healthsync.R
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-/** Construct with the editor before onStart so both result launchers are registered in time. */
+internal fun scannedCode(format: Int, raw: String?): String? =
+    if (format == Barcode.FORMAT_UPC_E) raw?.let(::expandUpce) else raw
+
+internal class CaptureSession {
+    val key = UUID.randomUUID().toString()
+    val photos = mutableListOf<LabelPhoto>()
+    val unread = ArrayDeque<Uri>()
+    var cameraFile: File? = null
+    var detail: Int? = null
+
+    fun clear() {
+        cameraFile?.delete()
+        cameraFile = null
+        photos.clear()
+        unread.clear()
+    }
+}
+
 internal class FoodCapture(
     private val activity: AppCompatActivity,
     private val read: suspend (Uri) -> LabelPhoto = { readPhoto(activity, it) },
 ) {
     private var review: CaptureReview? = null
-    private var pending: File? = null
+    private var session: CaptureSession? = null
     private var reading: Job? = null
-    private val camera = activity.registerForActivityResult(TakePicture()) { taken ->
-        val file = pending ?: return@registerForActivityResult
-        pending = null
-        if (taken && review != null) addPhotos(listOf(photoUri(file)), file) else file.delete()
-    }
-    private val chooser = activity.registerForActivityResult(GetMultipleContents()) { selected ->
-        addPhotos(selected.filter { it.scheme == "content" }.distinct())
-    }
+    private var camera: ActivityResultLauncher<Uri>? = null
+    private var chooser: ActivityResultLauncher<String>? = null
 
     init {
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
-                review?.dismiss()
-                clear()
+                detach(keep = activity.isChangingConfigurations)
             }
         })
     }
@@ -53,7 +66,7 @@ internal class FoodCapture(
         try {
             GmsBarcodeScanning.getClient(activity, options).startScan().addOnCompleteListener { result ->
                 if (result.isCanceled || activity.isDestroyed || activity.isFinishing) return@addOnCompleteListener
-                val code = if (result.isSuccessful) result.result.rawValue else null
+                val code = if (result.isSuccessful) scannedCode(result.result.format, result.result.rawValue) else null
                 if (code.isNullOrBlank()) manualCode(onCode) else onCode(code)
             }
         } catch (_: RuntimeException) {
@@ -75,33 +88,65 @@ internal class FoodCapture(
             }.show()
     }
 
-    fun labels(barcode: String, onDraft: (LabelDraft) -> Unit) {
+    fun labels(
+        barcode: String,
+        pending: CaptureSession = CaptureSession(),
+        onClose: () -> Unit = {},
+        onDraft: (LabelDraft) -> Unit,
+    ) {
         if (review != null) return
-        review = CaptureReview(activity, barcode, ::takePhoto, ::choosePhotos, ::clear, onDraft)
+        session = pending
+        review = CaptureReview(activity, barcode, pending, ::takePhoto, ::choosePhotos, {
+            if (session === pending) {
+                cancel()
+                onClose()
+            }
+        }, onDraft)
+        // A new review must not consume a result for an abandoned form or another account.
+        val registry = activity.activityResultRegistry
+        camera = registry.register("label-camera-${pending.key}", TakePicture()) { taken ->
+            val file = pending.cameraFile ?: return@register
+            if (taken) addPhotos(listOf(photoUri(file))) else {
+                file.delete()
+                pending.cameraFile = null
+            }
+        }
+        chooser = registry.register("label-picker-${pending.key}", GetMultipleContents()) { selected ->
+            addPhotos(selected.filter { it.scheme == "content" }.distinct())
+        }
+        if (pending.unread.isNotEmpty() && reading == null) readPending(pending)
     }
 
-    private fun clear() {
+    fun cancel() = detach(keep = false)
+
+    private fun detach(keep: Boolean) {
         reading?.cancel()
         reading = null
-        pending?.delete()
-        pending = null
+        camera?.unregister()
+        chooser?.unregister()
+        camera = null
+        chooser = null
+        if (!keep) session?.clear()
+        session = null
+        review?.dismiss()
         review = null
     }
 
     private fun photoUri(file: File) = FileProvider.getUriForFile(activity, "${activity.packageName}.capture", file)
 
     private fun takePhoto() {
+        val pending = session ?: return
         try {
             val dir = File(activity.cacheDir, "label_photos").apply { mkdirs() }
             // A killed process may not receive its camera result.
             val yesterday = System.currentTimeMillis() - 86_400_000L
             dir.listFiles()?.filter { it.lastModified() < yesterday }?.forEach { it.delete() }
             val file = File.createTempFile("label-", ".jpg", dir)
-            pending = file
-            camera.launch(photoUri(file))
+            pending.cameraFile = file
+            checkNotNull(camera).launch(photoUri(file))
         } catch (_: Exception) {
-            pending?.delete()
-            pending = null
+            pending.cameraFile?.delete()
+            pending.cameraFile = null
             dailyMessage(activity, activity.getString(R.string.capture_camera_error))
             choosePhotos()
         }
@@ -109,27 +154,40 @@ internal class FoodCapture(
 
     private fun choosePhotos() {
         try {
-            chooser.launch("image/*")
+            checkNotNull(chooser).launch("image/*")
         } catch (_: RuntimeException) {
             dailyMessage(activity, activity.getString(R.string.capture_picker_error))
         }
     }
 
-    private fun addPhotos(uris: List<Uri>, cameraFile: File? = null) {
-        val target = review ?: return
+    private fun addPhotos(uris: List<Uri>) {
+        val pending = session ?: return
         if (uris.isEmpty()) return
+        pending.unread.addAll(uris.take(review?.remaining ?: return))
+        readPending(pending)
+    }
+
+    private fun readPending(pending: CaptureSession) {
+        val target = review ?: return
         target.busy(true)
         reading = activity.lifecycleScope.launch {
-            for (uri in uris.take(target.remaining)) {
+            // Consume only completed reads, so a replacement activity can resume the remainder.
+            while (pending.unread.isNotEmpty()) {
                 try {
-                    target.add(read(uri))
+                    val photo = read(pending.unread.first())
+                    ensureActive()
+                    pending.photos.add(photo)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
+                    ensureActive()
                     dailyMessage(activity, activity.getString(R.string.capture_error))
                 }
+                pending.unread.removeFirst()
             }
+            pending.cameraFile?.delete()
+            pending.cameraFile = null
             target.busy(false)
-        }.also { job -> job.invokeOnCompletion { cameraFile?.delete() } }
+        }
     }
 }

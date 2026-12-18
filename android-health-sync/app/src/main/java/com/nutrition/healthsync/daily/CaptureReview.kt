@@ -17,12 +17,13 @@ import com.nutrition.healthsync.R
 internal class CaptureReview(
     private val activity: AppCompatActivity,
     private val barcode: String,
+    private val session: CaptureSession,
     take: () -> Unit,
     choose: () -> Unit,
     onDismiss: () -> Unit,
     onDraft: (LabelDraft) -> Unit,
 ) {
-    private val photos = mutableListOf<LabelPhoto>()
+    private val photos = session.photos
     private var draft = LabelDraft(barcode = barcode)
     val remaining get() = 6 - photos.size
     private val content = View.inflate(activity, R.layout.capture_labels, null)
@@ -43,15 +44,13 @@ internal class CaptureReview(
         camera.setOnClickListener { take() }
         picker.setOnClickListener { choose() }
         busy(false)
+        session.detail?.let { index -> showPhoto(index) }
     }
 
     fun dismiss() {
+        detail?.setOnDismissListener(null)
         detail?.dismiss()
         dialog.dismiss()
-    }
-
-    fun add(photo: LabelPhoto) {
-        photos.add(photo)
     }
 
     fun busy(reading: Boolean) {
@@ -91,7 +90,7 @@ internal class CaptureReview(
             contentDescription = title
             setImageBitmap(photo.preview)
             setPadding(dp(4))
-            setOnClickListener { showPhoto(photo, title) }
+            setOnClickListener { showPhoto(index) }
         }, dp(120), dp(120))
         addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             setText(R.string.capture_remove)
@@ -102,7 +101,10 @@ internal class CaptureReview(
         }, MATCH_PARENT, WRAP_CONTENT)
     }
 
-    private fun showPhoto(photo: LabelPhoto, title: String) {
+    private fun showPhoto(index: Int) {
+        val photo = photos.getOrNull(index) ?: return
+        session.detail = index
+        val title = activity.getString(R.string.capture_photo, index + 1)
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(ImageView(activity).apply {
@@ -120,7 +122,10 @@ internal class CaptureReview(
             .setTitle(title)
             .setView(ScrollView(activity).apply { addView(body) })
             .setPositiveButton(R.string.capture_done, null)
-            .setOnDismissListener { detail = null }
+            .setOnDismissListener {
+                session.detail = null
+                detail = null
+            }
             .show()
     }
 }

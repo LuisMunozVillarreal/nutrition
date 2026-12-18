@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.nutrition.healthsync.BuildConfig
 import com.nutrition.healthsync.daily.DiaryDisk
+import com.nutrition.healthsync.daily.DiarySyncWorker
 import com.nutrition.healthsync.daily.DailyRepository
 import com.nutrition.healthsync.daily.diary
 import com.nutrition.healthsync.auth.BrowserSignIn
 import com.nutrition.healthsync.auth.TokenRenewal
 import com.nutrition.healthsync.auth.RenewalRejectedException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -119,16 +121,27 @@ class SyncCoordinator(context: Context) {
         true
     }
 
-    suspend fun disconnect() = sessionOperation {
-        val pairing = pairingStore.loadForDisconnect()
-        if (pairing?.refreshToken != null) {
-            // Finish an ambiguous rotation first so revocation uses the current credential.
-            val active = if (pairing.pendingRefreshToken != null && !pairing.signInRequired) renewal().active() else pairing
-            // An unrecognized credential does not prove that its grant family
-            // was revoked. Keep local recovery state unless revocation succeeds.
-            api.revoke(active)
+    suspend fun disconnect() = withContext(NonCancellable) {
+        // Settings can be destroyed while revocation is in flight. No new
+        // session may start until local cleanup for that same grant finishes.
+        sessionOperation {
+            val pairing = pairingStore.loadForDisconnect()
+            if (pairing?.refreshToken != null) {
+                // Finish an ambiguous rotation first so revocation uses the current credential.
+                val active = if (pairing.pendingRefreshToken != null && !pairing.signInRequired) renewal().active() else pairing
+                // Keep local recovery state unless revocation succeeds.
+                api.revoke(active)
+            }
+            // Exclude offline edits as well as sync. A failed wipe leaves the
+            // credential in place for retry, never an unidentifiable archive.
+            synchronized(DiaryDisk.LOCK) {
+                (diary(applicationContext) as? DailyRepository)?.hide()
+                DiaryDisk(applicationContext).forget(pairing)
+                clearPairing()
+            }
+            DiarySyncWorker.cancel(applicationContext)
+            PeriodicSyncScheduler.cancel(applicationContext)
         }
-        clearPairing()
     }
 
     suspend fun pair(baseUrlInput: String, code: String, deviceName: String): Pairing = sessionOperation {
@@ -251,7 +264,6 @@ class SyncCoordinator(context: Context) {
     private fun clearPairing() {
         pairingGuard.invalidate()
         pairingStore.clear()
-        (diary(applicationContext) as? DailyRepository)?.hide()
         statusStore.edit { clear() }
     }
 
