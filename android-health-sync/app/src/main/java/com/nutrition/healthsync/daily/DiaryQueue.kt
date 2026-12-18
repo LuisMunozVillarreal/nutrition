@@ -1,6 +1,8 @@
 package com.nutrition.healthsync.daily
 
 import java.time.DateTimeException
+import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.UUID
@@ -67,10 +69,18 @@ internal data class DiaryQueue(
     private fun change(entry: Entry, action: String, before: Entry? = null, hold: Undo? = null): DiaryQueue {
         if (entry.id.isEmpty()) {
             check(action == "save" && entry.revision.isEmpty()) { "Reopen the meal before saving." }
+            if (entry.sourceId.startsWith("local:")) {
+                val creator = pending.firstOrNull { it.localId == entry.sourceId }
+                check(entry.sourceRevision.isEmpty() && creator?.entry?.id == "" && creator.action == "save" &&
+                    pending.none { it.action == "delete" && it.localId == entry.sourceId }) {
+                    "Reopen the meal before copying."
+                }
+            }
             return copy(pending = pending + Mutation(base.account, action, entry = entry))
         }
         check(conflicts.none { it.changes.last().localId == entry.id }) { "Resolve the conflict first." }
-        val previous = pending.lastOrNull { it.localId == entry.id }
+        val previousIndex = pending.indexOfLast { it.localId == entry.id }
+        val previous = pending.getOrNull(previousIndex)
         val existing = previous?.entry ?: base.days.firstNotNullOfOrNull { day ->
             day.entries.find { it.id == entry.id }
         }
@@ -80,7 +90,12 @@ internal data class DiaryQueue(
         }
         // Only a never-sent change may be replaced. A timeout may mean the server
         // has already committed the exact payload under this request ID.
-        val replaced = previous?.takeUnless { it.requestId == started }
+        // A later copy needs this save's receipt before the source can be deleted.
+        val replaced = previous?.takeUnless { prior ->
+            prior.requestId == started || action == "delete" && pending.indexOfLast {
+                it.entry?.sourceId == entry.id || holds[it.requestId]?.previous?.entry?.sourceId == entry.id
+            } > previousIndex
+        }
         val request = replaced?.copy(action = action, entry = entry.copy(id = existing.id))
             ?: Mutation(base.account, action, entry = entry)
         val nextHolds = if (hold == null) holds - request.requestId else
@@ -109,9 +124,9 @@ internal data class DiaryQueue(
         if (holds.isEmpty()) return this
         val live = holds.filterValues { it.remaining(now) > 0 }
         // A delete replacing an unsent create is just a local cancellation.
-        return copy(holds = live, pending = pending.filterNot {
-            it.requestId !in live && it.action == "delete" && it.entry?.id == ""
-        })
+        fun cancelled(change: Mutation) = change.requestId !in live && change.action == "delete" && change.entry?.id == ""
+        return copy(holds = live, pending = pending.filterNot(::cancelled),
+            conflicts = conflicts.filterNot { cancelled(it.changes.first()) })
     }
 
     fun delayBeforeSend(now: Long) = holds[pending.firstOrNull()?.requestId]?.remaining(now) ?: 0L
@@ -147,9 +162,9 @@ internal data class DiaryQueue(
             if (localId == change.localId) return copy(entry = entry?.assigned())
             // A copy has its own request ID. Only advance its exact source version,
             // never a stale revision or a similarly numbered measurement.
-            if (change.action == "save" && expected.isNotEmpty() && entry?.sourceId == expected &&
+            if (change.action == "save" && entry?.sourceId == change.localId &&
                 entry.sourceRevision == change.entry?.revision) {
-                return copy(entry = entry.copy(sourceRevision = receipt.revision))
+                return copy(entry = entry.copy(sourceId = receipt.id, sourceRevision = receipt.revision))
             }
             return this
         }
@@ -161,8 +176,16 @@ internal data class DiaryQueue(
 
     fun reject(change: Mutation, status: Int): DiaryQueue {
         check(pending.first() == change && started == change.requestId)
-        val (related, remaining) = pending.partition { it.localId == change.localId }
-        return copy(pending = remaining, conflicts = conflicts + Rejection(related, status), started = null,
+        // Copies follow their source in replay order. A rejected create can never
+        // supply a server ID, so keep each dependent draft as a separate conflict.
+        val rejected = mutableSetOf(change.localId)
+        val (related, remaining) = pending.partition { request ->
+            val source = request.entry?.sourceId.orEmpty()
+            if (source.startsWith("local:") && source in rejected) rejected.add(request.localId)
+            request.localId in rejected
+        }
+        val problems = related.groupBy { it.localId }.values.map { Rejection(it, status) }
+        return copy(pending = remaining, conflicts = conflicts + problems, started = null,
             dirtyDates = dirtyDates + related.flatMap { base.affected(it) })
     }
 
@@ -192,16 +215,9 @@ internal data class DiaryQueue(
         val changes = conflicts.flatMap { it.changes } + pending
         val provisional = dirtyDates + changes.flatMap { base.affected(it) }
         val result = changes.fold(base) { snapshot, change -> snapshot.applyChange(change) }
-        // Localize only the displayed day, not the idempotent request payload.
-        val history = result.measurements.map { value ->
-            if (value.observedAt.isBlank()) return@map value
-            try {
-                val local = OffsetDateTime.parse(value.observedAt).atZoneSameInstant(zone).toLocalDate()
-                value.copy(date = local.toString())
-            } catch (_: DateTimeException) {
-                value
-            }
-        }
+        // Sort the combined history once, without changing the retry payload.
+        val history = result.measurements.map { it.forDisplay(zone) }
+            .sortedByDescending { it.second }.map { it.first }
         return result.copy(measurements = history, days = result.days.map {
             if (it.date !in provisional) it else it.copy(goal = null, proteinGoal = null, carbsGoal = null, fatGoal = null)
         })
@@ -216,6 +232,23 @@ internal data class DiaryQueue(
     )
 }
 
+private fun Measure.forDisplay(zone: ZoneId): Pair<Measure, Instant?> {
+    if (observedAt.isNotBlank()) {
+        try {
+            val local = OffsetDateTime.parse(observedAt).atZoneSameInstant(zone)
+            return copy(date = local.toLocalDate().toString()) to local.toInstant()
+        } catch (_: DateTimeException) {
+            // Keep the stored day for malformed timestamps, just as for legacy rows.
+        }
+    }
+    val midnight = try {
+        LocalDate.parse(date).atStartOfDay(zone).toInstant()
+    } catch (_: DateTimeException) {
+        null
+    }
+    return this to midnight
+}
+
 private fun Snapshot.affected(change: Mutation): Set<String> = buildSet {
     add(change.entry?.date ?: checkNotNull(change.measurement).date)
     if (change.entry != null) {
@@ -225,7 +258,7 @@ private fun Snapshot.affected(change: Mutation): Set<String> = buildSet {
 
 private fun Snapshot.applyChange(change: Mutation): Snapshot {
     change.measurement?.let { value ->
-        return copy(measurements = (listOf(value) + measurements).sortedByDescending { it.date })
+        return copy(measurements = listOf(value) + measurements)
     }
     val entry = checkNotNull(change.entry).copy(id = change.localId)
     val result = days.associateBy { it.date }.toMutableMap()

@@ -248,7 +248,7 @@ class MealEditorUiTest {
             first.copy(sourceId = "a", sourceRevision = "v1"),
             first.copy(sourceId = "b", sourceRevision = "v2", quantity = 3.0),
             first.copy(food = provisional.food, quantity = 1.5),
-            first.copy(food = pendingCopy.food, quantity = 1.5, sourceId = "z", sourceRevision = "v3"),
+            first.copy(food = pendingCopy.food, quantity = 1.5, sourceId = pendingCopy.id),
         ), store.saved.single())
         assertEquals(listOf(target), dates)
     }
@@ -315,6 +315,48 @@ class MealEditorUiTest {
         assertEquals(entry.copy(id = "", revision = "", meal = "snack"), store.saved.single().single())
         assertEquals(listOf("00123457"), store.codes)
         assertEquals(1, Host.scans.size)
+    }
+
+    @Test fun `known barcode keeps the match and edits through rotation and submits once`() {
+        editor.lookup(day, "snack", "00123457")
+        store.result.complete(oats)
+        shadowOf(Looper.getMainLooper()).idle()
+        field("Servings").setText("2.25")
+        tap("Lunch")
+        host.recreate()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(dialog.isShowing)
+        assertEquals("2.25", field("Servings").text.toString())
+        field("Servings").setText("2.2")
+        val gate = CompletableDeferred<Unit>()
+        store.saveGate = gate
+        tap("Log food")
+        host.recreate()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(dialog.findViewById<View>(android.R.id.button1).isEnabled)
+        gate.complete(Unit)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(Entry(date = day, meal = "lunch", food = oats, quantity = 2.2), store.saved.single().single())
+        assertEquals(listOf("00123457"), store.codes)
+        assertEquals(listOf(day), dates)
+        host.recreate()
+        assertFalse(dialog.isShowing)
+    }
+
+    @Test fun `cancel and owner change both forget a known barcode match`() {
+        store.result.complete(oats)
+        editor.lookup(day, "snack", "00123457")
+        shadowOf(Looper.getMainLooper()).idle()
+        tap("Cancel")
+        host.recreate()
+        assertFalse(dialog.isShowing)
+        editor.lookup(day, "snack", "00123457")
+        shadowOf(Looper.getMainLooper()).idle()
+        store.state.value = store.state.value.copy(origin = "other")
+        shadowOf(Looper.getMainLooper()).idle()
+        host.recreate()
+        assertFalse(dialog.isShowing)
+        assertTrue(store.saved.isEmpty())
     }
 
     @Test fun `new scanner result while paused survives rotation instead of reviving the previous lookup`() {

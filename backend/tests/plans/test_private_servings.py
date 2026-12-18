@@ -1,13 +1,16 @@
 """Protect private labels at intake write and suggestion boundaries."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.db.models import QuerySet
+from django.db.models.signals import pre_save
 from django.urls import reverse
 
 from apps.foods.models import PersonalFood, Serving
-from apps.plans.models import Intake
+from apps.plans.models import Day, Intake, WeekPlan
 from apps.plans.schema import PlanQuery
 
 
@@ -55,6 +58,124 @@ def test_private_intake_can_move_only_within_owner(day, day_factory):
     assert not other.intakes.exists()
 
 
+@pytest.mark.parametrize("field", ["user", "user_id", "plan", "plan_id"])
+def test_existing_private_intake_blocks_calendar_transfer(
+    day, week_plan_factory, user_factory, field, mocker
+):
+    """Check persisted intake ownership even with stale destination caches."""
+    source = day.plan
+    private = _private(source.user)
+    intake = Intake.objects.create(day=day, food=private, meal="lunch")
+    if field.startswith("user"):
+        parent = WeekPlan.objects.get(pk=source.pk)
+        parent.user = user_factory()
+    else:
+        parent = day
+        target = week_plan_factory()
+        target.days.get(day_num=day.day_num).delete()
+        target.user = source.user
+        parent.plan = target
+    locked = []
+    fetch = QuerySet._fetch_all  # pylint: disable=protected-access
+    exists = QuerySet.exists
+
+    def record_locks(queryset):
+        fetch(queryset)
+        if queryset.query.select_for_update:
+            locked.append(queryset.model)
+
+    def check_locks(queryset):
+        if queryset.model is Intake:
+            assert locked == ([WeekPlan, Day] if parent is day else [WeekPlan])
+        return exists(queryset)
+
+    mocker.patch.object(QuerySet, "_fetch_all", new=record_locks)
+    mocker.patch.object(QuerySet, "exists", new=check_locks)
+    with pytest.raises(ValidationError, match="Serving not found"):
+        parent.save(update_fields=[field] if field.endswith("_id") else None)
+    intake.refresh_from_db()
+    assert intake.day.plan == source
+    assert intake.day.plan.user == source.user
+    assert intake.food == private
+
+
+def test_new_calendar_forms_need_no_existing_owner(django_assert_num_queries):
+    """New objects have no persisted entries to check."""
+    with django_assert_num_queries(0):
+        WeekPlan().clean()
+        Day().clean()
+
+
+def test_plan_edit_does_not_rewrite_a_concurrently_transferred_owner(
+    day, user_factory
+):
+    """A transfer after the unchanged-owner read must survive the update."""
+    plan = day.plan
+    target = user_factory()
+
+    def transfer(sender, instance, **kwargs):
+        if instance is plan:
+            moved = sender.objects.get(pk=plan.pk)
+            moved.user = target
+            moved.save(update_fields=["user"])
+            Intake.objects.create(day=day, food=_private(target), meal="lunch")
+
+    pre_save.connect(transfer, sender=WeekPlan)
+    try:
+        plan.deficit = 250
+        plan.save()
+    finally:
+        pre_save.disconnect(transfer, sender=WeekPlan)
+    plan.refresh_from_db()
+    assert plan.user == target
+    assert plan.deficit == 250
+    assert day.intakes.get().food.food.personalfood.owner == target
+
+
+def test_private_day_allows_same_owner_move_and_partial_edits(
+    day, week_plan_factory, user_factory
+):
+    """Ignore unwritten relation edits and accept another plan of the owner."""
+    owner = day.plan.user
+    private = _private(owner)
+    Intake.objects.create(day=day, food=private, meal="lunch")
+    plan = day.plan
+    plan.save(update_fields=["user"])
+    plan.user = user_factory()
+    plan.save(update_fields=["deficit"])
+    day.plan = week_plan_factory()
+    day.save(update_fields=["tracked"])
+    day.refresh_from_db()
+    assert day.plan.user == owner
+    target = week_plan_factory(user=owner, start_date=day.day + timedelta(7))
+    target.days.get(day_num=day.day_num).delete()
+    day.plan = target
+    day.save(update_fields=["plan"])
+    day.refresh_from_db()
+    assert day.plan == target
+    assert day.intakes.get().food == private
+
+
+def test_calendar_transfer_allows_manual_and_shared_intakes(
+    day, week_plan_factory, user_factory, serving
+):
+    """Keep public and foodless entries movable across owners."""
+    Intake.objects.create(day=day, food=serving, meal="lunch")
+    Intake.objects.create(day=day, meal="snack", energy_kcal=10)
+    owner = user_factory()
+    day.plan.user = owner
+    day.plan.save(update_fields=["user"])
+    day.refresh_from_db()
+    assert day.plan.user == owner
+    target = week_plan_factory()
+    target.days.get(day_num=day.day_num).delete()
+    day.plan = target
+    day.save()
+    day.refresh_from_db()
+    assert day.plan == target
+    assert day.intakes.count() == 2
+
+
 @pytest.mark.parametrize("field", ["food", "food_id", "day", "day_id"])
 def test_partial_update_checks_persisted_pair(
     day, day_factory, field, serving
@@ -76,6 +197,21 @@ def test_partial_update_checks_persisted_pair(
     assert (intake.day, intake.food) in ((day, private), (other, serving))
 
 
+@pytest.mark.filterwarnings("ignore:Passing positional arguments to save")
+def test_positional_partial_update_cannot_bypass_ownership(
+    day, day_factory, serving
+):
+    """Positional update_fields must not validate a different day."""
+    other = day_factory()
+    intake = Intake.objects.create(day=other, food=serving, meal="lunch")
+    intake.day = day
+    intake.food = _private(day.plan.user)
+    with pytest.raises(TypeError, match="keyword"):
+        intake.save(False, False, None, ["food"])
+    intake.refresh_from_db()
+    assert (intake.day, intake.food) == (other, serving)
+
+
 def test_most_used_filters_inaccessible_history_before_ranking(
     day, user_factory, serving_factory
 ):
@@ -92,6 +228,61 @@ def test_most_used_filters_inaccessible_history_before_ranking(
     assert {item.serving_id for item in results} == {
         str(s.pk) for s in visible
     }
+
+
+@pytest.mark.parametrize("parent", ["day", "weekplan"])
+def test_admin_rejects_calendar_transfer_with_hidden_intake(
+    logged_in_admin_client, day, admin_user, week_plan_factory, parent
+):
+    """A hidden intake must block the edit with a redacted form error."""
+    source = day.plan
+    private = _private(source.user)
+    Intake.objects.create(day=day, food=private, meal="lunch")
+    if parent == "day":
+        target = week_plan_factory(user=admin_user)
+        target.days.get(day_num=day.day_num).delete()
+        obj, field = day, "plan"
+        data = {"plan": target.pk, "deficit": day.deficit}
+    else:
+        obj, field = source, "user"
+        data = {
+            "user": admin_user.pk,
+            "measurement": source.measurement_id,
+            "start_date": source.start_date,
+            "protein_g_kg": source.protein_g_kg,
+            "fat_perc": source.fat_perc,
+            "deficit": source.deficit,
+        }
+    url = reverse(f"admin:plans_{parent}_change", args=[obj.pk])
+    for inline in logged_in_admin_client.get(url).context[
+        "inline_admin_formsets"
+    ]:
+        data[f"{inline.formset.prefix}-TOTAL_FORMS"] = 0
+        data[f"{inline.formset.prefix}-INITIAL_FORMS"] = 0
+    response = logged_in_admin_client.post(url, {**data, "_save": "Save"})
+    assert response.status_code == 200
+    assert field in response.context["adminform"].form.errors
+    assert b"Private label" not in response.content
+    day.refresh_from_db()
+    assert day.plan == source
+    assert day.plan.user == source.user
+
+
+@pytest.mark.parametrize("parent", ["day", "weekplan"])
+def test_admin_cascade_preview_redacts_private_intake(
+    logged_in_admin_client, day, parent, serving
+):
+    """The deletion collector renders intakes outside the admin queryset."""
+    private = _private(day.plan.user)
+    Intake.objects.create(day=day, food=private, meal="lunch")
+    Intake.objects.create(day=day, food=serving, meal="dinner")
+    obj = day if parent == "day" else day.plan
+    response = logged_in_admin_client.get(
+        reverse(f"admin:plans_{parent}_delete", args=[obj.pk])
+    )
+    assert response.status_code == 200
+    assert serving.food.name.encode() in response.content
+    assert b"Private label" not in response.content
 
 
 def test_intake_admin_choices(logged_in_admin_client, day, serving):

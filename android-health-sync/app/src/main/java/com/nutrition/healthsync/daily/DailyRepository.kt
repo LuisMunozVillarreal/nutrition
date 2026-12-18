@@ -164,7 +164,14 @@ internal class DailyRepository(
     internal suspend fun prepareDisconnect(): Pairing? {
         val pairing = credentials.loadForDisconnect() ?: return null
         if (pairing.refreshToken == null) return pairing
-        synchronized(DiaryDisk.LOCK) { if (!disk.read().needsVerification(pairing)) return pairing }
+        synchronized(DiaryDisk.LOCK) {
+            val cache = disk.read()
+            if (cache.bound(pairing) != null) {
+                if (!cache.blocked) disk.write(cache.copy(blocked = true))
+                return pairing
+            }
+            if (!cache.needsVerification(pairing)) return pairing
+        }
         if (pairing.signInRequired || pairing.refreshToken.isBlank()) throw DiaryError(SIGN_IN)
         val fresh = fetchSnapshot(LocalDate.now().toString())
         currentCoroutineContext().ensureActive()
@@ -190,8 +197,9 @@ internal class DailyRepository(
 
     override suspend fun refresh(date: String) = onDisk {
         sessionOperation {
-            val bound = local { _, pairing, queue ->
+            val bound = local { cache, pairing, queue ->
                 publish(pairing, queue)
+                if (cache.blocksRefresh(pairing)) throw DiaryError("Retry disconnect or sign in again in Settings.")
                 queue != null
             }
             if (!bound) snapshot(date)

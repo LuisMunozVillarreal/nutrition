@@ -49,8 +49,11 @@ class MealEditor internal constructor(
             }
         })
         retained.review?.let { draft ->
-            if (draft.owner.isNotEmpty() && draft.owner == state.ownerKey) showReview(draft)
-            else discardReview()
+            if (draft.owner.isEmpty() || draft.owner != state.ownerKey) discardReview()
+            else when (draft) {
+                is MealDraft -> showReview(draft)
+                is MatchedDraft -> entryForm(draft.entry, editing = false, match = draft)
+            }
         }
         retained.lookup?.let { request ->
             if (request.owner.isNotEmpty() && request.owner == state.ownerKey) showLookup(request)
@@ -76,7 +79,7 @@ class MealEditor internal constructor(
         retained.lookup?.result?.cancel()
         retained.lookup = null
         capture.cancel()
-        retained.review?.capture?.clear()
+        (retained.review as? MealDraft)?.capture?.clear()
         retained.review = null
     }
 
@@ -213,11 +216,20 @@ class MealEditor internal constructor(
 
     fun edit(entry: Entry) = entryForm(entry, editing = true)
 
-    private fun entryForm(entry: Entry, editing: Boolean) {
+    private fun MealForm.saveDraft(session: EntryDraft, entry: Entry?) {
+        commit({ retained.save(store, session, entry) }) {
+            retained.review = null
+            dialog.dismiss()
+            onSaved(session.date)
+        }
+    }
+
+    private fun entryForm(entry: Entry, editing: Boolean, match: MatchedDraft? = null) {
         val form = if (editing) form(R.string.meal_editor_edit, R.string.meal_editor_save)
             else form(R.string.meal_editor_add, R.string.meal_editor_add)
+        retained.review = match
         val body = form.body
-        var target = entry.meal
+        var target = match?.meal ?: entry.meal
         var date = entry.date
         val food = entry.food
         body.mealLabel(food.name, true)
@@ -226,6 +238,7 @@ class MealEditor internal constructor(
             body.mealDateButton(date, { text(R.string.meal_editor_date, it) }) { date = it }
         } else body.mealLabel("${food.serving} · ${date.mealDate()}")
         val count = body.mealField(R.string.meal_editor_quantity, entry.quantity.mealText(), numeric = true)
+        match?.bind(count, R.string.meal_editor_quantity)
         val total = body.mealLabel("").apply {
             setBackgroundResource(R.drawable.dash_tile_mint)
             setTextColor(activity.getColor(R.color.dash_green))
@@ -244,7 +257,7 @@ class MealEditor internal constructor(
         count.editText!!.doAfterTextChanged { updateTotal() }
         updateTotal()
         body.mealLabel(text(R.string.meal_editor_meal), true)
-        body.mealChoices(mealOptions, target) { target = it }
+        body.mealChoices(mealOptions, target) { target = it; match?.meal = it }
         if (food.id.isNotEmpty()) {
             fun label() = text(if (food.id in state.favourites) R.string.meal_editor_unfavourite
                 else R.string.meal_editor_favourite)
@@ -261,8 +274,13 @@ class MealEditor internal constructor(
         form.show {
             val amount = count.quantity() ?: return@show
             val after = entry.copy(date = date, meal = target, quantity = amount)
-            if (editing) form.change(entry, after) else form.save(listOf(after))
+            when {
+                editing -> form.change(entry, after)
+                match != null -> form.saveDraft(match, after)
+                else -> form.save(listOf(after))
+            }
         }
+        if (match?.saving != null) form.saveDraft(match, null)
     }
 
     private fun offerUndo(account: String, date: String, message: Int, token: String) {
@@ -340,10 +358,11 @@ class MealEditor internal constructor(
             }
             if (portions.isEmpty()) return@show
             val entries = portions.map { (entry, field) ->
-                val confirmed = entry.id.isNotBlank() && entry.revision.isNotBlank()
+                // Pending copies depend on their immediate predecessor's receipt, not its ancestor.
+                val linked = entry.id.isNotBlank() && (entry.revision.isNotBlank() || entry.sourceId.isNotBlank())
                 Entry(date = to, meal = target, food = entry.food, quantity = field.quantity() ?: return@show,
-                    sourceId = if (confirmed) entry.id else entry.sourceId,
-                    sourceRevision = if (confirmed) entry.revision else entry.sourceRevision)
+                    sourceId = if (linked) entry.id else entry.sourceId,
+                    sourceRevision = if (linked) entry.revision else entry.sourceRevision)
             }
             form.save(entries)
         }
@@ -445,7 +464,10 @@ class MealEditor internal constructor(
                 if (!form.dialog.isShowing || !active(request.owner)) return@withResumed
                 when {
                     food == null -> review(date, meal, LabelDraft(barcode = barcode), noMatch = true)
-                    food.id.isNotBlank() -> pick(date, food, meal)
+                    food.id.isNotBlank() -> {
+                        val entry = Entry(date = date, meal = meal, food = food, quantity = MealPicker(state).quantity(food))
+                        entryForm(entry, editing = false, match = MatchedDraft(request.owner, entry))
+                    }
                     else -> review(date, meal, LabelDraft(food.name, barcode, food.serving, food.kcal,
                         food.protein, food.carbs, food.fat))
                 }
@@ -509,13 +531,6 @@ class MealEditor internal constructor(
             }
         }
         fun TextInputLayout.number() = mealNumber(content()) ?: invalid(R.string.meal_editor_invalid)
-        fun saveDraft(entry: Entry?) {
-            form.commit({ retained.save(store, session, entry) }) {
-                retained.review = null
-                form.dialog.dismiss()
-                onSaved(session.date)
-            }
-        }
         form.show {
             val barcode = if (code.content().isEmpty()) "" else normalizedBarcode(code.content())
             if (barcode == null) {
@@ -532,9 +547,9 @@ class MealEditor internal constructor(
                 barcode = barcode,
             )
             val servings = count.quantity() ?: return@show
-            saveDraft(Entry(date = session.date, meal = session.meal, food = food, quantity = servings))
+            form.saveDraft(session, Entry(date = session.date, meal = session.meal, food = food, quantity = servings))
         }
-        if (session.saving != null) saveDraft(null)
+        if (session.saving != null) form.saveDraft(session, null)
         if (session.capture != null) photos()
     }
 }

@@ -93,7 +93,8 @@ def test_unrelated_deletion_targets_need_no_nutrition_locks(mocker):
     assert result == NutritionDeletionLocks(None, None, None, None)
 
 
-def test_cupboard_item_new_manual_baseline_preservation(mocker):
+@pytest.mark.django_db
+def test_cupboard_item_new_manual_baseline_preservation(mocker, food):
     """Cover cupboard item new manual baseline preservation."""
     persisted = mocker.patch.object(models.Model, "save")
     for manual, consumed in [
@@ -101,7 +102,7 @@ def test_cupboard_item_new_manual_baseline_preservation(mocker):
         (Decimal("0"), Decimal("10")),
     ]:
         item = CupboardItem(
-            consumed_perc=consumed, manual_consumed_perc=manual
+            food=food, consumed_perc=consumed, manual_consumed_perc=manual
         )
         item.save()
 
@@ -109,7 +110,7 @@ def test_cupboard_item_new_manual_baseline_preservation(mocker):
 
 
 def _existing_cupboard_item(mocker, previous, **values):
-    item = CupboardItem(pk=1, **values)
+    item = CupboardItem(pk=1, food_id=previous.food_id, **values)
     item._state.adding = False
     queryset = mocker.patch.object(
         CupboardItem.objects, "select_for_update"
@@ -121,10 +122,13 @@ def _existing_cupboard_item(mocker, previous, **values):
     return item
 
 
-def test_cupboard_item_update_adds_reconciled_manual_field(mocker):
+@pytest.mark.django_db
+def test_cupboard_item_update_adds_reconciled_manual_field(mocker, food):
     """Cover cupboard item update adds reconciled manual field."""
     previous = SimpleNamespace(
-        manual_consumed_perc=Decimal("10"), consumed_perc=Decimal("20")
+        food_id=food.pk,
+        manual_consumed_perc=Decimal("10"),
+        consumed_perc=Decimal("20"),
     )
     item = _existing_cupboard_item(
         mocker,
@@ -138,10 +142,15 @@ def test_cupboard_item_update_adds_reconciled_manual_field(mocker):
     assert item.manual_consumed_perc == Decimal("10")
 
 
-def test_cupboard_item_update_rejects_below_linked_and_tracks_manual(mocker):
+@pytest.mark.django_db
+def test_cupboard_item_update_rejects_below_linked_and_tracks_manual(
+    mocker, food
+):
     """Cover cupboard item update rejects below linked and tracks manual."""
     previous = SimpleNamespace(
-        manual_consumed_perc=Decimal("10"), consumed_perc=Decimal("30")
+        food_id=food.pk,
+        manual_consumed_perc=Decimal("10"),
+        consumed_perc=Decimal("30"),
     )
     below = _existing_cupboard_item(
         mocker,

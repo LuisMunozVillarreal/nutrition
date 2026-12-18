@@ -5,12 +5,14 @@ from typing import Any
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
-from django.db import models, router
+from django.db import models, router, transaction
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 
 from apps.libs.utils import round_no_trailing_zeros
 
 from ..deletion import NutritionDeletionManager, NutritionDeletionMixin
-from .food import Food
+from .food import Food, PersonalFood
 from .nutrients import NUTRIENT_LIST, Nutrients
 from .product import FoodProduct
 from .units import UNIT_CHOICES, UNIT_CONTAINER, UNIT_GRAM, UNIT_SERVING, UREG
@@ -67,25 +69,25 @@ class Serving(NutritionDeletionMixin, Nutrients):
     def parent_choices(
         self, using: str | None = None
     ) -> models.QuerySet[Food]:
-        """Keep existing recipe and diary references in the same account.
+        """Keep each private serving attached to its original label.
 
         Args:
             using: Database alias for both sides of the move.
 
         Returns:
-            Shared foods for a shared serving, or the same owner's labels.
+            Shared foods for catalogue edits, or the original private food.
         """
         foods = Food.objects.using(using)
         current = (
             type(self)
             .objects.using(using)
             .filter(pk=self.pk)
-            .values_list("food__personalfood__owner_id")
+            .values_list("food__personalfood__pk", flat=True)
             .first()
         )
         if current is None:
-            return foods
-        return foods.filter(personalfood__owner_id=current[0])
+            return foods.filter(personalfood__isnull=True)
+        return foods.filter(pk=current)
 
     def __str__(self) -> str:
         """Get string representation of the object.
@@ -182,19 +184,67 @@ class Serving(NutritionDeletionMixin, Nutrients):
             kwargs (dict): keyword arguments.
 
         Raises:
-            ValidationError: If the proposed food changes serving visibility.
+            ValidationError: If a move or addition violates label ownership.
         """
-        if self.pk is not None:
-            using = kwargs.get("using") or router.db_for_write(
-                type(self), instance=self
-            )
-            if not self.parent_choices(using).filter(pk=self.food_id).exists():
+        using = kwargs.get("using") or router.db_for_write(
+            type(self), instance=self
+        )
+        servings = type(self).objects.using(using)
+        with transaction.atomic(using=using):
+            if self.pk is not None and servings.filter(pk=self.pk).exists():
+                if (
+                    not self.parent_choices(using)
+                    .filter(pk=self.food_id)
+                    .exists()
+                ):
+                    raise ValidationError({"food": "Food not found"})
+            # Serialize first-serving creation on the label, since there may
+            # be no serving row to lock. Shared foods can have many servings.
+            elif (
+                PersonalFood.objects.using(using)
+                .select_for_update()
+                .filter(pk=self.food_id)
+                .exists()
+                and servings.filter(food_id=self.food_id).exists()
+            ):
                 raise ValidationError({"food": "Food not found"})
 
-        for nutrient in NUTRIENT_LIST:
-            value = getattr(self.food, nutrient)
-            if value:
-                value = self.get_portion_for(self.food, nutrient)
-                setattr(self, nutrient, value)
+            for nutrient in NUTRIENT_LIST:
+                value = getattr(self.food, nutrient)
+                if value:
+                    value = self.get_portion_for(self.food, nutrient)
+                    setattr(self, nutrient, value)
 
-        super().save(*args, **kwargs)
+            super().save(*args, **kwargs)
+
+
+@receiver(pre_delete, sender=Serving)
+def _protect_private_serving(
+    instance: Serving,
+    origin: models.Model | models.QuerySet,
+    using: str,
+    **kwargs: Any,
+) -> None:
+    """Reject standalone and queryset deletes, but not owner cascades.
+
+    Args:
+        instance: Serving collected for deletion.
+        origin: Root instance or queryset passed to Django's collector.
+        using: Database being modified.
+        kwargs: Additional signal arguments.
+
+    Raises:
+        ProtectedError: If the parent label would lose its serving.
+    """
+    root = (
+        origin.model if isinstance(origin, models.QuerySet) else type(origin)
+    )
+    if (
+        root is Serving
+        and Serving.objects.using(using)
+        .filter(pk=instance.pk, food__personalfood__isnull=False)
+        .exists()
+    ):
+        raise models.ProtectedError(
+            "A personal food requires its serving.", {instance}
+        )

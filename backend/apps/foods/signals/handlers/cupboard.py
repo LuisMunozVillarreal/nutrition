@@ -279,6 +279,39 @@ def _intake_cupboard_item(instance: Intake, using: str) -> CupboardItem | None:
     )
 
 
+def _apply_logged_stock(
+    instance: Intake, created: bool, using: str, basis: tuple[int, Decimal]
+) -> None:
+    """Scale the original stock snapshot under the intake's cupboard locks."""
+    source_id, quantity = basis
+    link = (
+        CupboardItemConsumption.objects.using(using)
+        .filter(intake_id=source_id)
+        .first()
+    )
+    if created:
+        item = _intake_cupboard_item(instance, using)
+        if item is None:
+            return
+        target = CupboardItemConsumption(
+            item=item, serving=instance.food, intake=instance
+        )
+    else:
+        # An edit must not consume a different purchase, even if the
+        # original stock was finished or no stock was linked at the time.
+        if link is None or quantity == instance.num_servings:
+            return
+        target = link
+    target.num_servings = instance.num_servings
+    # With no recorded snapshot, save() already derives the new amount once.
+    if link and link.consumed_amount is not None and link.consumed_unit:
+        target.consumed_amount = (
+            link.consumed_amount * instance.num_servings / quantity
+        )
+        target.consumed_unit = link.consumed_unit
+    target.save(using=using)
+
+
 @receiver(post_save, sender=Intake)
 def calculate_consumption_from_intakes(
     sender: Intake,  # pylint: disable=unused-argument
@@ -295,6 +328,11 @@ def calculate_consumption_from_intakes(
         kwargs (Any): keyword arguments.
     """
     using = kwargs["using"]
+
+    basis = getattr(instance, "_stock_basis", None)
+    if basis is not None:
+        _apply_logged_stock(instance, created, using, basis)
+        return
 
     # New without food -> no action
     if created and instance.food is None:

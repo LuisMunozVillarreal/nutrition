@@ -126,6 +126,8 @@ class SyncCoordinator(context: Context) {
         // Settings can be destroyed while revocation is in flight. No new
         // session may start until local cleanup for that same grant finishes.
         withContext(NonCancellable) {
+            // The archive is already blocked. Hide it even if revocation fails.
+            (diary(applicationContext) as? DailyRepository)?.hide()
             if (pairing?.refreshToken != null) {
                 // Finish an ambiguous rotation first so revocation uses the current credential.
                 val active = if (pairing.pendingRefreshToken != null && !pairing.signInRequired) renewal().active() else pairing
@@ -135,7 +137,6 @@ class SyncCoordinator(context: Context) {
             // Exclude offline edits as well as sync. A failed wipe leaves the
             // credential in place for retry, never an unidentifiable archive.
             synchronized(DiaryDisk.LOCK) {
-                (diary(applicationContext) as? DailyRepository)?.hide()
                 DiaryDisk(applicationContext).forget(pairing)
                 clearPairing()
             }

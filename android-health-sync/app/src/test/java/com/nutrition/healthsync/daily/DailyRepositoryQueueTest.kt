@@ -12,6 +12,71 @@ class DailyRepositoryQueueTest {
     private val original = DiaryQueue(Snapshot("42", days = listOf(Day(date))))
     private val json = HealthSyncJson.codec
 
+    @Test fun `deleting an edited source waits for the offline copy of that edit`() {
+        val saved = entry.copy(id = "9", revision = "v1")
+        val edited = saved.copy(quantity = 2.0)
+        val copied = entry.copy(meal = "dinner", quantity = 2.0, sourceId = "9", sourceRevision = "v1")
+        val queued = original.merge(Snapshot("42", days = listOf(Day(date, entries = listOf(saved)))))
+            .save(edited).save(copied)
+        val deleting = queued.changeWithUndo(edited, null, "delete", 100)
+        assertEquals(queued, deleting.undo("delete", 101))
+        assertEquals(queued.pending, deleting.pending.take(2))
+        val sent = deleting.begin().acknowledge(queued.pending.first(), Receipt("9", "v2"))
+        assertEquals(copied.copy(sourceRevision = "v2"), sent.pending.first().entry)
+        val copiedFirst = sent.begin().acknowledge(sent.pending.first(), Receipt("10", "copy"))
+        assertEquals("delete", copiedFirst.pending.single().action)
+        assertEquals(edited.copy(revision = "v2"), copiedFirst.pending.single().entry)
+        assertEquals("9", copiedFirst.undo("delete", 102).state().snapshot.days.single().entries.first().id)
+        val ready = copiedFirst.releaseExpired(10_100).begin()
+        assertEquals(listOf("10"), ready.state().snapshot.days.single().entries.map { it.id })
+    }
+
+    @Test fun `copying a pending copy uses its creation receipt even after deleting the original`() {
+        val saved = entry.copy(id = "9", revision = "v1")
+        val server = Snapshot("42", days = listOf(Day(date, entries = listOf(saved))))
+        val first = entry.copy(meal = "dinner", sourceId = "9", sourceRevision = "v1")
+        val queued = original.merge(server).save(first).delete(saved)
+        val second = entry.copy(meal = "breakfast", sourceId = queued.pending.first().localId)
+        val copies = queued.save(second)
+        val draft = second.copy(id = copies.pending.last().localId)
+        val sending = copies.changeWithUndo(draft, draft.copy(quantity = 2.0), "edit", 100).begin()
+        val accepted = sending.acknowledge(sending.pending.first(), Receipt("10", "created"))
+        val restored = json.decodeFromString<DiaryQueue>(json.encodeToString(accepted))
+        val rebased = second.copy(sourceId = "10", sourceRevision = "created")
+        assertEquals(rebased.copy(quantity = 2.0), restored.pending.last().entry)
+        val deleted = restored.begin().acknowledge(queued.pending.last(), Receipt("9", "deleted"))
+        val replay = deleted.undo("edit", 101).begin()
+        assertEquals(copies.pending.last().copy(entry = rebased), replay.pending.single())
+        assertEquals(replay, json.decodeFromString<DiaryQueue>(json.encodeToString(replay)).begin())
+    }
+
+    @Test fun `a stale copy form must reopen after its local source has synced`() {
+        val creating = original.save(entry.copy(sourceId = "9", sourceRevision = "v1")).begin()
+        val source = creating.pending.single()
+        val draft = entry.copy(meal = "dinner", sourceId = source.localId)
+        val synced = creating.acknowledge(source, Receipt("10", "created")).save(entry)
+        val error = assertThrows(IllegalStateException::class.java) { synced.save(draft) }
+        assertTrue(error.message.orEmpty().contains("Reopen"))
+        assertEquals(entry, synced.pending.single().entry)
+    }
+
+    @Test fun `a rejected creation keeps dependent copies out of replay and preserves their undo`() {
+        val creating = original.save(entry.copy(sourceId = "9", sourceRevision = "v1")).begin()
+        val second = entry.copy(meal = "dinner", sourceId = creating.pending.single().localId)
+        val copies = creating.save(second)
+        val draft = second.copy(id = copies.pending.last().localId)
+        val third = entry.copy(meal = "breakfast", sourceId = draft.id)
+        val queued = copies.changeWithUndo(draft, draft.copy(quantity = 2.0), "undo", 100).save(third).save(entry)
+        val rejected = queued.reject(creating.pending.single(), 409)
+        assertEquals(listOf(queued.pending.last()), rejected.pending)
+        val restored = rejected.undo("undo", 101)
+        assertEquals(copies.pending + queued.pending[2], restored.conflicts.map { it.changes.single() })
+        assertThrows(IllegalStateException::class.java) { restored.save(second) }
+        val cancelled = copies.changeWithUndo(draft, null, "delete", 100).reject(creating.pending.single(), 409)
+        assertEquals(copies.pending, cancelled.undo("delete", 101).conflicts.map { it.changes.single() })
+        assertEquals(creating.pending, cancelled.releaseExpired(10_100).conflicts.single().changes)
+    }
+
     @Test fun `receipt updates only copies of the edited revision including a restored draft`() {
         val saved = entry.copy(id = "9", revision = "v1")
         val server = Snapshot("42", days = listOf(Day(date, entries = listOf(saved))))
@@ -27,6 +92,22 @@ class DailyRepositoryQueueTest {
         assertEquals(copy.copy(sourceRevision = "v2"), restored.undo("edit", 101).pending.first().entry)
         assertEquals(editing.pending.drop(2), restored.pending.drop(1))
         assertEquals(editing.pending[1].requestId, restored.pending.first().requestId)
+    }
+
+    @Test fun `measurement history orders mixed offsets by instant and falls back to legacy dates`() {
+        val server = Measure("2026-07-02", 72.0, observedAt = "2026-07-02T00:15:00Z")
+        val latest = Measure("2026-07-01", 73.0, observedAt = "2026-07-01T18:15:00-07:00")
+        val legacy = Measure("2026-07-03", 74.0)
+        val malformed = Measure("2026-06-30", 71.0, observedAt = "unavailable")
+        val queue = DiaryQueue(Snapshot("42", measurements = listOf(server, malformed, legacy))).measure(latest)
+        val accepted = queue.begin().acknowledge(queue.pending.single(), Receipt("8", "v1"))
+        for (state in listOf(queue, accepted)) {
+            val history = state.state(ZoneId.of("America/Los_Angeles")).snapshot.measurements
+            assertEquals(listOf(legacy, latest, server.copy(date = "2026-07-01"), malformed), history)
+            assertEquals(listOf(legacy, latest.copy(date = "2026-07-02"), server, malformed),
+                state.state(ZoneId.of("UTC")).snapshot.measurements)
+        }
+        assertEquals(latest, queue.pending.single().measurement)
     }
 
     @Test fun `snapshot dates use the phone zone without mutating a queued observation or legacy date`() {

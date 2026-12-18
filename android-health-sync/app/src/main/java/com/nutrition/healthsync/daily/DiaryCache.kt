@@ -28,8 +28,8 @@ internal data class DiaryCache(
     val grants: Set<String> = emptySet(),
     val blocked: Boolean = false,
 ) {
-    // A rejected grant can no longer read the diary. Retain its fingerprint
-    // solely to identify the right archive for an explicit disconnect.
+    // Retain rejected and disconnecting grants solely to identify the right
+    // archive for disconnect, including a retry after a failed revocation.
     fun bound(pairing: Pairing?): DiaryQueue? {
         val token = pairing?.refreshToken ?: return null
         if (token.isBlank() || BrowserSignIn.challenge(token) !in grants) return null
@@ -37,6 +37,9 @@ internal data class DiaryCache(
     }
 
     fun current(pairing: Pairing?) = if (blocked || pairing?.signInRequired != false) null else bound(pairing)
+
+    // A different, unverified grant can still request its own snapshot.
+    fun blocksRefresh(pairing: Pairing) = blocked && bound(pairing) != null
 
     fun needsVerification(pairing: Pairing) = pairing.refreshToken != null &&
         accounts.any { it.origin == pairing.baseUrl } && bound(pairing) == null
