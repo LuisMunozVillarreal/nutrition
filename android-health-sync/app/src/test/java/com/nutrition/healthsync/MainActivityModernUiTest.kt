@@ -1,11 +1,13 @@
 package com.nutrition.healthsync
 
+import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.Insets
+import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
@@ -30,6 +32,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
@@ -221,10 +224,22 @@ class MainActivityModernUiTest {
     }
 
     @Test
-    fun `application exposes a branded launcher icon`() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "mdpi")
+    fun `launcher and toolbar share the full size Sprout mark without sync arrows`() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val toolbar = activity.findViewById<MaterialToolbar>(R.id.top_app_bar)
+        val launcher = requireNotNull(activity.getDrawable(activity.applicationInfo.icon)).toBitmap(32, 32)
+        val round = requireNotNull(activity.getDrawable(R.mipmap.ic_launcher_round)).toBitmap(32, 32)
 
         assertEquals(R.mipmap.ic_launcher, activity.applicationInfo.icon)
+        assertTrue(launcher.sameAs(round))
+        assertTrue(launcher.sameAs(requireNotNull(toolbar.logo).toBitmap(32, 32)))
+        assertEquals(Color.WHITE, launcher.getPixel(9, 17)) // Left stem
+        assertEquals(Color.rgb(137, 255, 207), launcher.getPixel(21, 9)) // Leaf
+        for (x in listOf(4, 27)) {
+            assertTrue(Color.green(launcher.getPixel(x, 16)) < 100) // Blue background, not arrows
+        }
     }
 
     @Test

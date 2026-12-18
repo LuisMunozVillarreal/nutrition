@@ -1,5 +1,7 @@
 {
-  "name": "Nutrition Tracker",
+  "name": "Nutrition",
+  "theme_color": "#102664",
+  "background_color": "#f6f7fb",
   "short_name": "Nutrition",
   "start_url": "/",
   "display": "standalone",

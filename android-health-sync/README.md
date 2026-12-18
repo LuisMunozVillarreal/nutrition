@@ -28,14 +28,14 @@ Después ejecuta:
 ./gradlew assembleProductionDebug assembleSandboxDebug
 ```
 
-The production-profile APK is written to
+The production-profile APK (**Nutrition**) is written to
 `app/build/outputs/apk/production/debug/app-production-debug.apk`. It keeps the
 existing `com.nutrition.healthsync` identity, so installing an update preserves
 the encrypted production pairing and configuration.
 
 The sandbox APK is written to
 `app/build/outputs/apk/sandbox/debug/app-sandbox-debug.apk`. It installs beside
-the production profile as **Nutrition Sync Test** with the isolated
+the production profile as **Nutrition Test** with the isolated
 `com.nutrition.healthsync.testing` identity. Use it for preview or staging
 servers so production configuration and scheduled sync remain untouched.
 

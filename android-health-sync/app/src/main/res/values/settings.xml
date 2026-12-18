@@ -9,9 +9,8 @@
     <string name="settings_allowed">Allowed</string>
     <string name="settings_denied">Not allowed</string>
 
-    <style name="SettingsTitle" parent="TextAppearance.Material3.TitleLarge">
+    <style name="SettingsTitle" parent="AppTitle">
         <item name="android:textSize">23sp</item>
-        <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/dash_text</item>
     </style>
     <style name="SettingsPanel">

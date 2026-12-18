@@ -22,7 +22,7 @@ export default function HomeClient() {
             <main className="flex min-h-screen flex-col items-center justify-center p-6">
                 <div className="text-center space-y-6">
                     <h1 className="wordmark">
-                        Nutrition App
+                        Nutrition
                     </h1>
                     <p className="text-slate-400">Please sign in to view your dashboard.</p>
                     <Link href="/api/auth/signin" className="btn btn-primary">

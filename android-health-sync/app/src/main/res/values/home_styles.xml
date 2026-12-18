@@ -4,7 +4,7 @@
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textSize">20sp</item>
         <item name="android:textColor">@color/dash_text</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textFontWeight">500</item>
         <item name="android:layout_marginTop">24dp</item>
         <item name="android:layout_marginBottom">12dp</item>
         <item name="android:accessibilityHeading">true</item>
@@ -14,14 +14,13 @@
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textSize">15sp</item>
         <item name="android:textColor">@color/dash_text</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textFontWeight">500</item>
     </style>
     <style name="HomeMeta">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textSize">13sp</item>
         <item name="android:textColor">@color/dash_muted</item>
-        <item name="android:fontFamily">sans-serif</item>
         <item name="android:layout_marginTop">3dp</item>
     </style>
     <style name="HomePanel">

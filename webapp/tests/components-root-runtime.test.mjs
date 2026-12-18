@@ -94,7 +94,6 @@ vi.doMock('framer-motion', () => ({
 }))
 vi.doMock('next/font/google', () => ({
   DM_Sans: () => ({ variable: '--font-body' }),
-  DM_Serif_Display: () => ({ variable: '--font-display' }),
   Geist_Mono: () => ({ variable: '--font-mono' }),
 }))
 vi.doMock('graphql-request', () => ({
@@ -1065,11 +1064,11 @@ test('Providers wraps children, root layout composes the shell, and test page re
   assert.equal(layout.props.lang, 'en')
   const body = layout.props.children
   assert.equal(body.type, 'body')
-  assert.equal(body.props.className, '--font-body --font-display --font-mono antialiased')
+  assert.equal(body.props.className, '--font-body --font-mono antialiased')
   assert.equal(body.props.children.type, Providers)
   assert.equal(body.props.children.props.children.type, AppShell)
   assert.equal(body.props.children.props.children.props.children, 'Layout child')
-  assert.equal(metadata.title, 'Nutrition Tracker')
+  assert.equal(metadata.title, 'Nutrition')
 
   view.rerender(React.createElement(TestPage))
   assert.equal(view.container.textContent, 'Test')

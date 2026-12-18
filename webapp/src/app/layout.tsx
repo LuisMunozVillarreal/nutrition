@@ -1,13 +1,7 @@
 import type { Metadata } from "next";
-import { DM_Sans, DM_Serif_Display, Geist_Mono } from "next/font/google";
+import { DM_Sans, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "./today.css";
-
-const display = DM_Serif_Display({
-  variable: "--font-display",
-  weight: "400",
-  subsets: ["latin"],
-});
 
 const sans = DM_Sans({
   variable: "--font-body",
@@ -23,7 +17,7 @@ import { Providers } from "./Providers";
 import AppShell from '@/components/AppShell';
 
 export const metadata: Metadata = {
-  title: "Nutrition Tracker",
+  title: "Nutrition",
   description: "Track your nutrition, exercise, and body composition goals.",
 };
 
@@ -35,7 +29,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body
-        className={`${sans.variable} ${display.variable} ${geistMono.variable} antialiased`}
+        className={`${sans.variable} ${geistMono.variable} antialiased`}
       >
         <Providers>
           <AppShell>{children}</AppShell>
