@@ -11,7 +11,7 @@ import kotlinx.coroutines.isActive
 
 /** Retain only data across configuration changes, never a dialog, activity or callback. */
 internal class MealEditorState : ViewModel() {
-    var review: MealDraft? = null
+    var review: EntryDraft? = null
     var lookup: BarcodeLookup? = null
     var scan: BarcodeScan? = null
 
@@ -26,7 +26,7 @@ internal class MealEditorState : ViewModel() {
     }
 
     // Rotating cancels the old form's await, not the accepted write. The new form joins it.
-    suspend fun save(store: DiaryStore, session: MealDraft, entry: Entry?) {
+    suspend fun save(store: DiaryStore, session: EntryDraft, entry: Entry?) {
         val write = session.saving ?: viewModelScope.async {
             store.save(listOf(checkNotNull(entry)))
         }.also { session.saving = it }
@@ -39,7 +39,7 @@ internal class MealEditorState : ViewModel() {
 
     override fun onCleared() {
         cancelScan()
-        review?.capture?.clear()
+        (review as? MealDraft)?.capture?.clear()
     }
 }
 
@@ -50,14 +50,11 @@ internal class BarcodeLookup(val owner: String, val date: String, val meal: Stri
     var correction: String? = null
 }
 
-internal class MealDraft(
+internal sealed class EntryDraft(
     val owner: String,
     val date: String,
     var meal: String,
-    val initial: LabelDraft,
-    val noMatch: Boolean,
 ) {
-    var capture: CaptureSession? = null
     var saving: Deferred<Unit>? = null
 
     // Keep partially entered numbers and explicitly cleared fields exactly as typed.
@@ -69,4 +66,11 @@ internal class MealDraft(
         input.doAfterTextChanged { corrections[label] = it.toString() }
         return field
     }
+}
+
+internal class MatchedDraft(owner: String, val entry: Entry) : EntryDraft(owner, entry.date, entry.meal)
+
+internal class MealDraft(owner: String, date: String, meal: String, val initial: LabelDraft, val noMatch: Boolean) :
+    EntryDraft(owner, date, meal) {
+    var capture: CaptureSession? = null
 }

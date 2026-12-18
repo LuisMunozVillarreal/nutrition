@@ -6,17 +6,21 @@ from decimal import Decimal
 from django.db import router, transaction
 
 from apps.measurements.models import Measurement
+from apps.plans.locks import lock_plan_aggregate_rows
 from apps.plans.models import Day, WeekPlan
 from apps.plans.validation import validated_week_plan_parameters
 from apps.users.models import User
 
 
-def ensure_week(user: User, date: datetime.date) -> WeekPlan:
+def ensure_week(
+    user: User, date: datetime.date, *, source_plan_id: int | None = None
+) -> WeekPlan:
     """Return the requested seven-day plan using the user's existing anchor.
 
     Args:
         user (User): Owner whose established targets may be copied.
         date (datetime.date): Requested calendar date.
+        source_plan_id: Original plan of an intake being moved or copied.
 
     Returns:
         WeekPlan: Existing or newly created complete week.
@@ -58,11 +62,19 @@ def ensure_week(user: User, date: datetime.date) -> WeekPlan:
             raise ValueError(
                 "No measurement available on or before the week start"
             )
-        template = (
-            WeekPlan.objects.using(using)
-            .select_for_update(of=("self",))
-            .get(pk=template_id)
-        )
+        # Take the source and template in the same PK order as Intake.save
+        # before creating or repairing any days.
+        if source_plan_id is not None:
+            locks = lock_plan_aggregate_rows(
+                using=using, plan_ids=(template_id, source_plan_id)
+            )
+            template = locks.plans_by_pk[template_id]
+        else:
+            template = (
+                WeekPlan.objects.using(using)
+                .select_for_update(of=("self",))
+                .get(pk=template_id)
+            )
         # A whole generated week must fit, not just the requested date. Legacy
         # overlaps require an explicit day ID; never choose or merge their data.
         if (
@@ -188,14 +200,18 @@ def resolve_day(user: User, day_id: int | None, day_date: str | None) -> Day:
     return day
 
 
-def ensure_day(user: User, date: datetime.date) -> Day:
+def ensure_day(
+    user: User, date: datetime.date, *, source_plan_id: int | None = None
+) -> Day:
     """Return the requested day, creating its complete week on demand.
 
     Args:
         user (User): Owner with an existing historical plan template.
         date (datetime.date): Calendar date to resolve.
+        source_plan_id: Original plan to lock together with the template.
 
     Returns:
         Day: Requested day in the ensured week.
     """
-    return ensure_week(user, date).days.get(day=date)
+    plan = ensure_week(user, date, source_plan_id=source_plan_id)
+    return plan.days.get(day=date)

@@ -167,45 +167,60 @@ def _serving(user: User, food: dict[str, Any]) -> Serving:
     return product.servings.get()
 
 
+def _entry_day(
+    user: User, when: date, source_plan_id: int | None = None
+) -> Day:
+    """Resolve an existing day without locking its plan ahead of the source."""
+    try:
+        return Day.objects.get(plan__user=user, day=when)
+    except Day.DoesNotExist:
+        return ensure_day(user, when, source_plan_id=source_plan_id)
+
+
 def _locked_item(
-    user: User, data: dict[str, Any], target: Day | None, using: str
-) -> Intake:
+    user: User, data: dict[str, Any], when: date | None, using: str
+) -> tuple[Intake, Day]:
     """Lock old and new aggregate owners before checking the intake revision."""
-    items = Intake.objects.filter(pk=_pk(data["id"]), day__plan__user=user)
-    original = items.values_list("day_id", flat=True).get()
-    day_ids = [original] if target is None else [original, target.pk]
-    locks = lock_plan_aggregate_rows(using=using, day_ids=day_ids)
+    items = Intake.objects.using(using).filter(
+        pk=_pk(data["id"]), day__plan__user=user
+    )
+    # Pin the original day through calendar creation. If another writer moved
+    # the intake, reject it below rather than locking a third plan out of order.
+    original, plan_id = items.values_list("day_id", "day__plan_id").get()
+    target = original if when is None else _entry_day(user, when, plan_id).pk
+    locks = lock_plan_aggregate_rows(using=using, day_ids=(original, target))
     try:
         item = items.select_for_update(of=("self",)).get(day_id=original)
         if item.updated_at.isoformat() != data["revision"]:
             raise DiaryConflict
-        return item
+        return item, locks.days_by_pk[target]
     finally:
         locks.clear_markers()
 
 
 def _entry_basis(
-    user: User, data: dict[str, Any], day: Day, using: str
-) -> tuple[Intake, Intake | Serving]:
+    user: User, data: dict[str, Any], when: date, using: str
+) -> tuple[Intake, Intake | Serving, Day]:
     """Use locked history for edits and copies, the catalogue for new logs."""
     source_id = data.get("sourceId", "")
     revision = data.get("sourceRevision", "")
     if data.get("id", "") != "":
         if source_id != "" or revision != "":
             raise ValueError
-        item = _locked_item(user, data, day, using)
-        return item, item
+        item, day = _locked_item(user, data, when, using)
+        return item, item, day
     if data.get("revision", "") != "":
         raise ValueError
     if source_id != "" or revision != "":
         if not isinstance(revision, str) or not revision:
             raise ValueError
-        source = _locked_item(
-            user, {"id": source_id, "revision": revision}, day, using
+        source, day = _locked_item(
+            user, {"id": source_id, "revision": revision}, when, using
         )
-        return Intake(food_id=source.food_id), source
+        return Intake(food_id=source.food_id), source, day
+    day = _entry_day(user, when)
     serving = _serving(user, data["food"])
-    return Intake(food=serving), serving
+    return Intake(food=serving), serving, day
 
 
 def _apply_nutrients(
@@ -232,7 +247,7 @@ def _entry_change(
     """Apply diary writes through the same models and signals as the web app."""
     data = payload["entry"]
     if payload["action"] == "delete":
-        item = _locked_item(user, data, None, using)
+        item, _ = _locked_item(user, data, None, using)
         result = (item.pk, item.updated_at.isoformat())
         item.delete()
         return result
@@ -243,16 +258,23 @@ def _entry_change(
         "quantity",
         Intake._meta.get_field("num_servings"),
     )
-    try:
-        day = Day.objects.get(plan__user=user, day=when)
-    except Day.DoesNotExist:
-        day = ensure_day(user, when)
-    item, source = _entry_basis(user, data, day, using)
+    item, source, day = _entry_basis(user, data, when, using)
     _apply_nutrients(item, source, quantity)
     item.day = day
-    item.num_servings = quantity
     item.meal = meal
-    item.save(preserve_nutrients=isinstance(source, Intake))
+    if isinstance(source, Intake):
+        # On edits, source and item are the same locked object. Capture its
+        # original quantity for the stock signal before replacing it.
+        basis = (source.pk, source.num_servings or 1)
+        item.num_servings = quantity
+        setattr(item, "_stock_basis", basis)
+        try:
+            item.save(preserve_nutrients=True)
+        finally:
+            delattr(item, "_stock_basis")
+    else:
+        item.num_servings = quantity
+        item.save()
     return item.pk, item.updated_at.isoformat()
 
 

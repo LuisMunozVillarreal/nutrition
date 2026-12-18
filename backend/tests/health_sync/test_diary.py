@@ -8,11 +8,13 @@ from datetime import date
 from decimal import Decimal
 from threading import Barrier
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from django.core.cache import cache
 from django.db import connection, connections
+from django.db.models.query import ModelIterable
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -30,7 +32,7 @@ from apps.health_sync.models import (
 )
 from apps.measurements.models import Measurement
 from apps.plans.locks import lock_plan_owner
-from apps.plans.models import Day, Intake
+from apps.plans.models import Day, Intake, WeekPlan
 from apps.plans.schema import PlanMutation, PlanQuery
 from tests.foods.test_open_food_facts import BARCODE, _off_url, _payload
 from tests.health_sync.test_browser_auth import (
@@ -460,7 +462,7 @@ def logged_intake(
             day=day, food=serving, meal="lunch", num_servings=2
         )
         product.servings.filter(pk=serving.pk).update(
-            energy_kcal=10, potassium_mg=0, fibre_carbs_g=0
+            serving_size=50, energy_kcal=10, potassium_mg=0, fibre_carbs_g=0
         )
     item.refresh_from_db()
     return item, stock
@@ -480,6 +482,11 @@ def test_edit_preserves_logged_nutrients(client, account, logged_intake):
     moved = Intake.objects.get()
     assert moved.food == item.food and moved.notes == item.notes
     assert moved.meal == "snack" and moved.num_servings == 2
+    if stock is not None:
+        stock.refresh_from_db()
+        assert stock.consumed_perc == Decimal("62.50")
+        link = stock.consumptions.get()
+        assert link.resolved_consumed_snapshot == (200, "g")
     assert {key: getattr(moved, key) for key in NUTRIENT_LIST} == original
     day.refresh_from_db()
     assert day.energy_kcal == 0 and moved.day.energy_kcal == item.energy_kcal
@@ -496,6 +503,50 @@ def test_edit_preserves_logged_nutrients(client, account, logged_intake):
         stock.refresh_from_db()
         assert stock.consumed_perc == Decimal("31.25")
         assert stock.consumptions.get().intake == moved
+
+
+def test_edit_does_not_consume_new_stock_but_copy_does(
+    client, account, day_factory, food_product_factory, cupboard_item_factory
+):
+    """A purchase after the original log only applies to new portions."""
+    user, token = account
+    day = day_factory(plan__user=user)
+    product = food_product_factory()
+    serving = product.servings.get(serving_size=100, serving_unit="g")
+    item = Intake.objects.create(day=day, food=serving, meal="lunch")
+    stock = cupboard_item_factory(food=product, owner=user)
+    entry = _day(_send(client, token).json())["entries"][0]
+    entry.update(quantity=2)
+    response = _send(client, token, _change(user, entry=entry))
+    assert response.status_code == 200
+    assert not stock.consumptions.exists()
+    copy = _save(
+        user,
+        sourceId=str(item.pk),
+        sourceRevision=response.json()["revision"],
+        quantity=1,
+    )
+    assert _send(client, token, copy).status_code == 200
+    assert stock.consumptions.get().consumed_amount == 100
+
+
+def test_edit_scales_legacy_stock_once(
+    client, account, day_factory, food_product_factory, cupboard_item_factory
+):
+    """Legacy links without a snapshot must not apply a quantity change twice."""
+    user, token = account
+    day = day_factory(plan__user=user)
+    product = food_product_factory()
+    stock = cupboard_item_factory(food=product, owner=user)
+    serving = product.servings.get(serving_size=100, serving_unit="g")
+    Intake.objects.create(day=day, food=serving, meal="lunch", num_servings=2)
+    stock.consumptions.update(
+        num_servings=None, consumed_amount=None, consumed_unit=None
+    )
+    entry = _day(_send(client, token).json())["entries"][0]
+    entry.update(quantity=1)
+    assert _send(client, token, _change(user, entry=entry)).status_code == 200
+    assert stock.consumptions.get().consumed_amount == 100
 
 
 def test_copy_uses_locked_source(client, account, logged_intake):
@@ -532,6 +583,65 @@ def test_copy_uses_locked_source(client, account, logged_intake):
         == 409
     )
     assert Intake.objects.count() == 2
+
+
+@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("template_first", [False, True])
+def test_missing_week_locks_source_and_template_in_pk_order(
+    client, account, week_plan_factory, copy, template_first
+):
+    """A diary write must take the same plan order as an admin intake move."""
+    user, token = account
+    starts = [date(2023, 1, 9), date(2023, 1, 16)]
+    if template_first:
+        starts.reverse()
+    first = week_plan_factory(
+        user=user, measurement__user=user, start_date=starts[0]
+    )
+    Measurement.objects.filter(pk=first.measurement_id).update(
+        created_at=timezone.now().replace(year=2022, month=12, day=1)
+    )
+    second = week_plan_factory(
+        user=user, measurement=first.measurement, start_date=starts[1]
+    )
+    source = second if template_first else first
+    item = Intake.objects.create(
+        day=source.days.get(day_num=1), meal="lunch", energy_kcal=100
+    )
+    revision = item.updated_at.isoformat()
+    reference = (
+        {"sourceId": str(item.pk), "sourceRevision": revision}
+        if copy
+        else {"id": str(item.pk), "revision": revision}
+    )
+    locks = []
+    rows = ModelIterable.__iter__
+
+    def record_locks(iterable):
+        for row in rows(iterable):
+            if iterable.queryset.query.select_for_update and isinstance(
+                row, (Measurement, WeekPlan, Day, Intake)
+            ):
+                locks.append((type(row), row.pk))
+            yield row
+
+    request = _save(user, date="2023-01-23", **reference)
+    with patch.object(ModelIterable, "__iter__", record_locks):
+        result = _send(client, token, request)
+    assert result.status_code == 200
+    saved = Intake.objects.get(pk=result.json()["id"])
+    assert saved.day.day == date(2023, 1, 23)
+    assert (saved.pk != item.pk) == copy
+    # Nested model saves can request locks already held by the transaction.
+    assert list(dict.fromkeys(locks)) == [
+        (Measurement, first.measurement_id),
+        (WeekPlan, first.pk),
+        (WeekPlan, second.pk),
+        (WeekPlan, saved.day.plan_id),
+        (Day, item.day_id),
+        (Day, saved.day_id),
+        (Intake, item.pk),
+    ]
 
 
 def test_copy_checks_owner_and_revision(client, account, day_factory):

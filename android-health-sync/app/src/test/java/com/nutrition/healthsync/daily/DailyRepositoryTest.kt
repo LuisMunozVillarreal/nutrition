@@ -442,12 +442,58 @@ class DailyRepositoryTest {
         assertNull(cache.current(active))
         assertNotNull(cache.bound(active))
         calls.clear()
+        assertRefreshBlocked(repository())
+        assertEquals(cache, DiaryDisk(context).read())
         serve = { 200 to "{}" }
-        repository().syncPending()
         coordinator().disconnect()
         assertEquals(active.refreshToken, calls.single().getValue("refresh_token").jsonPrimitive.content)
         assertTrue(DiaryDisk(context).read().accounts.isEmpty())
         assertNull(credentials.load())
+    }
+
+    private suspend fun assertRefreshBlocked(repo: DailyRepository) {
+        val before = scheduled
+        serve = { body ->
+            if (body["entry"] != null) 200 to """{"id":"21","revision":"v1"}""" else identity(body)
+        }
+        assertEquals(0L, repo.syncPending())
+        val failure = runCatching { repo.refresh(date) }.exceptionOrNull()
+        assertEquals(emptyList<String>(), calls.map { it.getValue("action").jsonPrimitive.content })
+        assertTrue(failure is DiaryError && !failure.retry)
+        assertEquals(DiaryState(), repo.state.value)
+        assertEquals(before, scheduled)
+    }
+
+    @Test fun `failed revoke blocks normal refresh of an already bound grant but not a new login`() = withWork {
+        val repo = repository()
+        repo.refresh(date)
+        repo.save(listOf(entry))
+        val saved = DiaryDisk(context).read().accounts.single()
+        calls.clear()
+        serve = { 503 to "{}" }
+        // Settings, the activity and the widget share the same in-memory diary.
+        val shared = Class.forName("com.nutrition.healthsync.daily.DailySessionKt")
+            .getDeclaredField("repository").apply { isAccessible = true }
+        val previous = shared.get(null)
+        try {
+            shared.set(null, repo)
+            assertTrue(runCatching { coordinator().disconnect() }.isFailure)
+            assertEquals(DiaryState(), diary(context).state.value)
+            assertEquals(pairing.refreshToken, calls.single().getValue("refresh_token").jsonPrimitive.content)
+            calls.clear()
+            assertRefreshBlocked(repo)
+        } finally {
+            shared.set(null, previous)
+        }
+        assertEquals(pairing, credentials.load())
+        assertEquals(saved.queue, DiaryDisk(context).read().bound(pairing))
+
+        credentials.save(pairing.copy(refreshToken = "g".repeat(43)))
+        serve = { identity(it, "8") }
+        repo.refresh(date)
+        assertEquals("8", repo.state.value.snapshot.account)
+        assertEquals(0, repo.state.value.pending)
+        assertEquals(saved, DiaryDisk(context).read().accounts.last())
     }
 
     @Test fun `legacy pairing and unrelated accounts cannot wipe a previous diary`() = withWork {

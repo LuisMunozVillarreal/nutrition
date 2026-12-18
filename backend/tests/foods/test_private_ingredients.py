@@ -3,6 +3,7 @@
 import pytest
 from django.contrib.auth.models import Permission
 from django.core.exceptions import ValidationError
+from django.db.models import ProtectedError
 from django.urls import reverse
 
 from apps.foods.models import PersonalFood, RecipeIngredient, Serving
@@ -84,17 +85,91 @@ def test_shared_serving_can_change_shared_food(serving, food_factory):
     assert serving.food == target
 
 
-@pytest.mark.parametrize("reverse_move", [False, True])
+def test_private_serving_cannot_move_within_owner(private_serving, admin_user):
+    """Even an empty label cannot take the original label's only serving."""
+    original = private_serving.food
+    target = PersonalFood.objects.create(owner=admin_user, name="Empty label")
+    private_serving.food = target
+    with pytest.raises(ValidationError, match="Food not found"):
+        private_serving.save(update_fields=["food"])
+    assert original.servings.get() == private_serving
+    assert not target.servings.exists()
+
+
+@pytest.mark.parametrize("pk", [None, 99])
+def test_private_serving_cannot_be_duplicated(private_serving, pk):
+    """Diary replay must be able to resolve a single serving by label."""
+    label = private_serving.food
+    with pytest.raises(ValidationError, match="Food not found"):
+        Serving.objects.create(pk=pk, food_id=label.pk)
+    assert label.servings.get() == private_serving
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_standalone_private_delete_rejected(private_serving, serving, bulk):
+    """Protect the saved serving even on mixed deletes or stale instances."""
+    label = private_serving.food
+    private_serving.food = serving.food
+    with pytest.raises(ProtectedError):
+        if bulk:
+            Serving.objects.filter(
+                pk__in=[private_serving.pk, serving.pk]
+            ).delete()
+        else:
+            private_serving.delete()
+    assert label.servings.get() == private_serving
+    assert Serving.objects.filter(pk=serving.pk).exists()
+
+
+def test_private_serving_owner_cascade(private_serving, admin_user):
+    """Deleting the account still removes the label and its serving."""
+    admin_user.delete()
+    assert not PersonalFood.objects.filter(pk=private_serving.food_id).exists()
+    assert not Serving.objects.filter(pk=private_serving.pk).exists()
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_serving_admin_rejects_private_delete(
+    logged_in_admin_client, private_serving, serving, bulk
+):
+    """Reject both delete views before a protected row reaches the collector."""
+    if bulk:
+        url = reverse("admin:foods_serving_changelist")
+        data = {
+            "action": "delete_selected",
+            "_selected_action": [private_serving.pk, serving.pk],
+            "post": "yes",
+        }
+    else:
+        url = reverse("admin:foods_serving_delete", args=[private_serving.pk])
+        data = {"post": "yes"}
+    response = logged_in_admin_client.post(url, data)
+    assert response.status_code == 403
+    assert private_serving.food.servings.get() == private_serving
+    assert Serving.objects.filter(pk=serving.pk).exists()
+
+
+def test_serving_admin_shared_delete(logged_in_admin_client, serving):
+    """Shared servings can still be removed from the catalogue."""
+    url = reverse("admin:foods_serving_delete", args=[serving.pk])
+    response = logged_in_admin_client.post(url, {"post": "yes"})
+    assert response.status_code == 302
+    assert not Serving.objects.filter(pk=serving.pk).exists()
+
+
+@pytest.mark.parametrize("move", ["to_private", "to_shared", "same_owner"])
 def test_serving_admin_rejects_cross_boundary_post(
-    logged_in_admin_client, recipe_ingredient, private_serving, reverse_move
+    logged_in_admin_client, recipe_ingredient, private_serving, move
 ):
     """Reject a forged parent even if the editor owns the private food."""
     public = recipe_ingredient.food
-    source, target = (
-        (private_serving, public)
-        if reverse_move
-        else (public, private_serving)
-    )
+    source = public if move == "to_private" else private_serving
+    target = private_serving if move == "to_private" else public
+    if move == "same_owner":
+        label = PersonalFood.objects.create(
+            owner=private_serving.food.owner, name="Other label"
+        )
+        target = Serving.objects.create(food=label)
     original = source.food_id
     url = reverse("admin:foods_serving_change", args=[source.pk])
     response = logged_in_admin_client.get(url)

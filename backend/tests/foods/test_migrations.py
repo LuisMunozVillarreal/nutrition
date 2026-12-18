@@ -1186,20 +1186,9 @@ def test_committed_batch_failure_resumes_with_a_fresh_executor(monkeypatch):
     failed_target = ("foods", "0036_backfill_manual_consumed_perc")
     latest_target = ("foods", "0038_backfill_serving_snapshots")
     executor = MigrationExecutor(connection)
-    executor.migrate([start_target])
-    product = FoodProduct.objects.create(name="Restartable batches")
-    items = [
-        CupboardItem.objects.create(
-            food=product,
-            purchased_at=timezone.now(),
-            consumed_perc=Decimal(value),
-        )
-        for value in ("20", "30")
-    ]
-    CupboardItem.objects.filter(pk__in=[item.pk for item in items]).update(
-        manual_consumed_perc=None
-    )
-    item_table = CupboardItem._meta.db_table
+    historical = executor.loader.project_state([start_target]).apps
+    item_model = historical.get_model("foods", "CupboardItem")
+    item_table = item_model._meta.db_table
     update_count = 0
 
     def fail_second_batch(execute, sql, params, many, context):
@@ -1212,6 +1201,20 @@ def test_committed_batch_failure_resumes_with_a_fresh_executor(monkeypatch):
         return execute(sql, params, many)
 
     try:
+        executor.migrate([start_target])
+        # Use the historical models, before private labels and their signals.
+        product = historical.get_model("foods", "FoodProduct").objects.create(
+            name="Restartable batches"
+        )
+        items = [
+            item_model.objects.create(
+                food=product,
+                purchased_at=timezone.now(),
+                consumed_perc=Decimal(value),
+                manual_consumed_perc=None,
+            )
+            for value in ("20", "30")
+        ]
         with connection.execute_wrapper(fail_second_batch):
             with pytest.raises(
                 RuntimeError, match="injected committed-batch failure"
@@ -1220,7 +1223,7 @@ def test_committed_batch_failure_resumes_with_a_fresh_executor(monkeypatch):
                 executor.migrate([failed_target])
 
         values_after_failure = list(
-            CupboardItem.objects.filter(pk__in=[item.pk for item in items])
+            item_model.objects.filter(pk__in=[item.pk for item in items])
             .order_by("pk")
             .values_list("manual_consumed_perc", flat=True)
         )
@@ -1235,7 +1238,7 @@ def test_committed_batch_failure_resumes_with_a_fresh_executor(monkeypatch):
         fresh_executor.migrate([latest_target])
 
         assert list(
-            CupboardItem.objects.filter(pk__in=[item.pk for item in items])
+            item_model.objects.filter(pk__in=[item.pk for item in items])
             .order_by("pk")
             .values_list("manual_consumed_perc", flat=True)
         ) == [Decimal("20"), Decimal("30")]

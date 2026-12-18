@@ -1,10 +1,13 @@
 """admin config for cupboard items module."""
 
 from decimal import Decimal
+from typing import Any
 
 from django.contrib import admin
-from django.db.models import F
+from django.db.models import F, QuerySet
+from django.http import HttpRequest
 
+from apps.foods.models import Food
 from apps.foods.models.cupboard import CupboardItem
 from apps.libs.utils import round_no_trailing_zeros
 
@@ -43,6 +46,38 @@ class CupboardItemAdmin(admin.ModelAdmin):
         "consumed_servings",
         "consumed_perc",
     ]
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet:
+        """Hide legacy links to private labels.
+
+        Args:
+            request: Admin request.
+
+        Returns:
+            Purchases of shared foods.
+        """
+        return (
+            super()
+            .get_queryset(request)
+            .filter(food__personalfood__isnull=True)
+        )
+
+    def get_field_queryset(
+        self, db: str | None, db_field: Any, request: HttpRequest
+    ) -> QuerySet | None:
+        """Validate submitted IDs independently of the autocomplete widget.
+
+        Args:
+            db: Database alias.
+            db_field: Relationship being edited.
+            request: Admin request.
+
+        Returns:
+            Shared foods or the default choices for other fields.
+        """
+        if db_field.name == "food":
+            return Food.objects.using(db).filter(personalfood__isnull=True)
+        return super().get_field_queryset(db, db_field, request)
 
     @admin.display(description="Num Servings", ordering="food__num_servings")
     def round_food_num_servings(self, obj: CupboardItem) -> Decimal:

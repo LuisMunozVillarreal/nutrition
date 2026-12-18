@@ -1,9 +1,10 @@
 """admin config for servings module."""
 
-from typing import Any
+from typing import Any, Sequence
 
 from django import forms
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
 from django.db.models import QuerySet
 from django.http import HttpRequest
 
@@ -64,6 +65,27 @@ class ServingAdmin(admin.ModelAdmin):
             Shared servings and the editor's own private servings.
         """
         return Serving.visible_to(request.user.pk).order_by("pk")
+
+    def get_deleted_objects(
+        self, objs: Sequence[Serving] | QuerySet, request: HttpRequest
+    ) -> tuple[list[str], dict[str, int], set[str], list[str]]:
+        """Block private serving deletes without denying account cascades.
+
+        Args:
+            objs: Servings selected for individual or bulk deletion.
+            request: Admin request.
+
+        Returns:
+            Django's deletion preview for shared servings.
+
+        Raises:
+            PermissionDenied: If the selection includes a private serving.
+        """
+        if Serving.objects.filter(
+            pk__in=[obj.pk for obj in objs], food__personalfood__isnull=False
+        ).exists():
+            raise PermissionDenied
+        return super().get_deleted_objects(objs, request)
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         """Get whether it has add permission.

@@ -127,6 +127,43 @@ def lock_intake_deletion_rows(
     return IntakeDeletionLocks(using, aggregate_locks, intakes, cupboard_locks)
 
 
+def writes_relation(kwargs: dict[str, Any], field: str) -> bool:
+    """Check the effective field set without consuming a caller's iterator.
+
+    Args:
+        kwargs: Save options forwarded to Django.
+        field: Foreign key name.
+
+    Returns:
+        Whether Django will write the relation.
+    """
+    if kwargs.get("update_fields") is None:
+        return True
+    fields = kwargs["update_fields"] = frozenset(kwargs["update_fields"])
+    return not fields.isdisjoint({field, f"{field}_id"})
+
+
+def validate_intake_owner(
+    intakes: models.QuerySet, user_id: int, field: str
+) -> None:
+    """Reject calendar transfers that would expose another owner's label.
+
+    Args:
+        intakes: Persisted entries affected by the move.
+        user_id: Destination owner.
+        field: Parent relation to flag in the admin form.
+
+    Raises:
+        ValidationError: If any private serving belongs to someone else.
+    """
+    if (
+        intakes.filter(food__food__personalfood__isnull=False)
+        .exclude(food__food__personalfood__owner_id=user_id)
+        .exists()
+    ):
+        raise ValidationError({field: "Serving not found"})
+
+
 def _restore_omitted_relations(
     intake: "Intake",
     previous: "Intake | None",
@@ -134,12 +171,11 @@ def _restore_omitted_relations(
     kwargs: dict[str, Any],
 ) -> None:
     """Use the pair Django will persist when only one relation is written."""
-    if previous is None or kwargs.get("update_fields") is None:
+    if previous is None:
         return
-    fields = kwargs["update_fields"] = frozenset(kwargs["update_fields"])
-    if fields.isdisjoint({"day", "day_id"}):
+    if not writes_relation(kwargs, "day"):
         intake.day = locks.days_by_pk[previous.day_id]
-    if fields.isdisjoint({"food", "food_id"}):
+    if not writes_relation(kwargs, "food"):
         intake.food_id = previous.food_id
 
 
@@ -444,6 +480,9 @@ class Intake(Nutrients):
             str: string representation of the object.
         """
         if self.food:
+            # Admin cascade previews bypass the intake editor's queryset.
+            if hasattr(self.food.food, "personalfood"):
+                return f"{self.day} - Private serving - {self.meal.title()}"
             return (
                 f"{str(self.day)} - {str(self.food)} - {self.meal.title()} -"
                 f" {self.food.serving_size} ({self.food.serving_unit})"
@@ -512,6 +551,16 @@ class Intake(Nutrients):
         self._nutrition_locks = None
         self._nutrition_day_ids = ()
 
+    def _write_alias(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> str:
+        """Require explicit save options before routing or checking relations."""
+        if args:
+            raise TypeError("Intake.save() requires keyword arguments")
+        return kwargs.get("using") or router.db_for_write(
+            type(self), instance=self
+        )
+
     def save(
         self, *args: Any, preserve_nutrients: bool = False, **kwargs: Any
     ) -> None:
@@ -524,12 +573,11 @@ class Intake(Nutrients):
             kwargs (dict): keyword arguments.
 
         Raises:
+            TypeError: If deprecated positional save arguments are supplied.
             RuntimeError: If an outer transaction must be retried after a
                 concurrent owner change, or the bounded retry is exhausted.
         """
-        using = kwargs.get("using") or router.db_for_write(
-            type(self), instance=self
-        )
+        using = self._write_alias(args, kwargs)
         entered_in_atomic = transaction.get_connection(using).in_atomic_block
         for attempt in range(3):
             try:
