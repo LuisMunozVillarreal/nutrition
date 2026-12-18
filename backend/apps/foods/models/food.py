@@ -1,5 +1,6 @@
 """Food model module."""
 
+from contextvars import ContextVar
 from decimal import Decimal
 from typing import Any
 
@@ -12,6 +13,8 @@ from taggit.managers import TaggableManager  # type: ignore[import-untyped]
 from ..deletion import NutritionDeletionManager, NutritionDeletionMixin
 from .nutrients import Nutrients
 from .units import UNIT_CHOICES, UNIT_FLUID_OUNCE, UNIT_GRAM, UREG
+
+redact_food_labels = ContextVar("redact_food_labels", default=False)
 
 
 class Food(NutritionDeletionMixin, Nutrients):
@@ -75,6 +78,8 @@ class Food(NutritionDeletionMixin, Nutrients):
         Returns:
             str: string representation of the object.
         """
+        if redact_food_labels.get():
+            return f"Food #{self.pk}"
         if self.brand:
             return f"{self.brand} {self.name}"
 

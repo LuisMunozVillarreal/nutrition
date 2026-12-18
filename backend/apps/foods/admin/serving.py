@@ -11,17 +11,17 @@ from django.http import HttpRequest
 from apps.libs.admin import round_field
 from apps.plans.admin.day import IntakeInline
 
-from ..models import Serving
+from ..models import Food, Serving
 
 
 class ServingForm(forms.ModelForm):
-    """Validate posted food IDs against the persisted serving's scope."""
+    """Only allow shared foods as targets for catalogue edits."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         field = self.fields.get("food")
         if isinstance(field, forms.ModelChoiceField):
-            field.queryset = self.instance.parent_choices()
+            field.queryset = Food.objects.filter(personalfood__isnull=True)
 
 
 @admin.register(Serving)
@@ -65,6 +65,22 @@ class ServingAdmin(admin.ModelAdmin):
             Shared servings and the editor's own private servings.
         """
         return Serving.visible_to(request.user.pk).order_by("pk")
+
+    def has_change_permission(
+        self, request: HttpRequest, obj: Serving | None = None
+    ) -> bool:
+        """Keep reviewed servings read-only even for their owner.
+
+        Args:
+            request: Admin request.
+            obj: Serving being edited, if any.
+
+        Returns:
+            Whether the editor can change this catalogue serving.
+        """
+        if obj is not None and obj.is_private():
+            return False
+        return super().has_change_permission(request, obj)
 
     def get_deleted_objects(
         self, objs: Sequence[Serving] | QuerySet, request: HttpRequest

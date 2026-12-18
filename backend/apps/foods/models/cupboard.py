@@ -158,10 +158,9 @@ class CupboardItem(models.Model):
                     .select_related("food")
                     .get(pk=self.pk)
                 )
-                fields = kwargs.get("update_fields")
-                if fields is not None and {"food", "food_id"}.isdisjoint(
-                    fields
-                ):
+                from apps.plans.models.intake import writes_relation
+
+                if not writes_relation(kwargs, "food"):
                     food_id = previous.food_id
                 if previous.manual_consumed_perc is None:
                     from apps.foods.signals.handlers.cupboard import (
