@@ -71,6 +71,18 @@ class HealthSyncApi(
         "next_refresh_token" to replacement,
     ))
 
+    internal suspend fun diary(pairing: Pairing, payload: String): String {
+        check(!pairing.signInRequired && !pairing.refreshToken.isNullOrBlank() && pairing.token.isNotBlank()) {
+            "Sign in again to access your diary."
+        }
+        val request = Request.Builder()
+            .url("${pairing.baseUrl}/api/health-sync/diary/")
+            .header("Authorization", "Bearer ${pairing.token}")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return execute(request) { it }
+    }
+
     suspend fun revoke(pairing: Pairing) {
         execute(authRequest(pairing.baseUrl, "revoke", mapOf(
             "issuer" to pairing.baseUrl, "refresh_token" to checkNotNull(pairing.refreshToken),

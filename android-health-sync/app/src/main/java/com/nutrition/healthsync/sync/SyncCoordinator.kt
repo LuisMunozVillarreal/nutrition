@@ -3,6 +3,9 @@ package com.nutrition.healthsync.sync
 import android.content.Context
 import android.content.SharedPreferences
 import com.nutrition.healthsync.BuildConfig
+import com.nutrition.healthsync.daily.DiaryDisk
+import com.nutrition.healthsync.daily.DailyRepository
+import com.nutrition.healthsync.daily.diary
 import com.nutrition.healthsync.auth.BrowserSignIn
 import com.nutrition.healthsync.auth.TokenRenewal
 import com.nutrition.healthsync.auth.RenewalRejectedException
@@ -67,6 +70,21 @@ internal fun buildSyncReceipt(
     )
 }
 
+private val SESSION_MUTEX = Mutex()
+
+/** Diary and Health Connect must never rotate the same grant concurrently. */
+internal suspend fun <T> sessionOperation(block: suspend () -> T): T =
+    SESSION_MUTEX.withLock { withContext(Dispatchers.IO) { block() } }
+
+internal fun renewalFor(context: Context, store: SecurePairingStore, api: HealthSyncApi) = TokenRenewal(
+    store::load, store::save, { pairing, replacement ->
+        // Failing to extend the offline binding only requires a fresh snapshot.
+        // A damaged diary must not prevent Health Connect sync or revocation.
+        runCatching { DiaryDisk.rotating(context, pairing, replacement) }
+        api.refresh(pairing, replacement)
+    },
+) { Instant.now().epochSecond }
+
 class SyncCoordinator(context: Context) {
     private val applicationContext = context.applicationContext
     private val pairingStore = SecurePairingStore(applicationContext)
@@ -75,10 +93,7 @@ class SyncCoordinator(context: Context) {
     private val pairingGuard = PairingOperationGuard()
     private val statusStore = applicationContext.getSharedPreferences(STATUS_PREFERENCES, Context.MODE_PRIVATE)
 
-    private suspend fun <T> sessionOperation(block: suspend () -> T): T =
-        SESSION_MUTEX.withLock { withContext(Dispatchers.IO) { block() } }
-
-    private fun renewal() = TokenRenewal(pairingStore::load, pairingStore::save, api::refresh) { Instant.now().epochSecond }
+    private fun renewal() = renewalFor(applicationContext, pairingStore, api)
 
     suspend fun beginSignIn(origin: String, name: String): String = sessionOperation {
         val pending = BrowserSignIn.start(origin, name, BuildConfig.APPLICATION_ID, Instant.now().epochSecond)
@@ -98,6 +113,7 @@ class SyncCoordinator(context: Context) {
             pending.baseUrl, tokens.accessToken, refreshToken = tokens.refreshToken,
             accessExpiresAt = Instant.now().epochSecond + tokens.expiresIn,
         ))
+        (diary(applicationContext) as? DailyRepository)?.hide()
         statusStore.edit { clear() }
         pairingStore.savePending(null)
         true
@@ -126,7 +142,10 @@ class SyncCoordinator(context: Context) {
         if (!pairingGuard.isCurrent(operation)) {
             throw SyncException("Pairing was cancelled before it completed")
         }
-        Pairing(baseUrl, response.token).also(pairingStore::save)
+        Pairing(baseUrl, response.token).also {
+            pairingStore.save(it)
+            (diary(applicationContext) as? DailyRepository)?.hide()
+        }
     }
 
     suspend fun syncNow(requireBackgroundPermission: Boolean = false): SyncResult = sessionOperation {
@@ -166,6 +185,7 @@ class SyncCoordinator(context: Context) {
                 // Retain the encrypted credential/receipt. An ambiguous transport or
                 // persistence failure must not permanently destroy authorization.
                 PeriodicSyncScheduler.cancel(applicationContext)
+                (diary(applicationContext) as? DailyRepository)?.hide()
                 throw SyncException(
                     "Pairing expired or was revoked. Connect this device again.",
                     error,
@@ -231,6 +251,7 @@ class SyncCoordinator(context: Context) {
     private fun clearPairing() {
         pairingGuard.invalidate()
         pairingStore.clear()
+        (diary(applicationContext) as? DailyRepository)?.hide()
         statusStore.edit { clear() }
     }
 
@@ -261,7 +282,6 @@ class SyncCoordinator(context: Context) {
     )
 
     private companion object {
-        val SESSION_MUTEX = Mutex()
         const val STATUS_PREFERENCES = "health_sync_status"
         const val KEY_LAST_SYNC = "last_sync"
         const val KEY_LAST_COUNT = "last_count"

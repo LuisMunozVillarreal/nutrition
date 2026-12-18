@@ -14,6 +14,7 @@ from apps.health_sync.auth import (
     exchange_token,
     revoke_device,
 )
+from apps.health_sync.diary import diary
 from apps.health_sync.views import pair_device, upload_activities, upload_steps
 from config.schema import schema
 
@@ -40,6 +41,7 @@ urlpatterns = [
     path("api/health-sync/authorize/", authorize_device),
     path("api/health-sync/token/", exchange_token),
     path("api/health-sync/revoke/", revoke_device),
+    path("api/health-sync/diary/", diary, name="health-sync-diary"),
     path("api/health-sync/pair/", pair_device, name="health-sync-pair"),
     path("api/health-sync/steps/", upload_steps, name="health-sync-steps"),
     path(

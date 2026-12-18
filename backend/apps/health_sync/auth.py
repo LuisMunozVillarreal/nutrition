@@ -98,6 +98,9 @@ def authorize_device(request: HttpRequest) -> JsonResponse:
             or not OPAQUE.fullmatch(payload["state"])
         ):
             raise ValueError("Invalid request")
+        diary_consent = payload.get("diary_consent", False)
+        if not isinstance(diary_consent, bool):
+            raise ValueError("Invalid request")
         if not 1 <= len(payload["device_name"].strip()) <= 120:
             raise ValueError("Invalid request")
         code = secrets.token_urlsafe(32)
@@ -108,6 +111,7 @@ def authorize_device(request: HttpRequest) -> JsonResponse:
             HealthSyncAuthorization.objects.create(
                 user=user,
                 code_hash=_pairing_digest(code),
+                diary_consent=diary_consent,
                 challenge=payload["code_challenge"],
                 redirect_uri=payload["redirect_uri"],
                 issuer=payload["issuer"],
@@ -176,6 +180,7 @@ def _exchange(payload: dict[str, Any]) -> dict[str, Any]:
         HealthSyncGrant.objects.create(
             device=device,
             refresh_hash=_token_digest(refresh),
+            diary_consent=authorization.diary_consent,
             issuer=payload["issuer"],
             access_expires_at=timezone.now() + ACCESS_TTL,
         )

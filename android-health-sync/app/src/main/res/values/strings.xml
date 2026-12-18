@@ -39,10 +39,10 @@
     <string name="button_cancel">Cancel</string>
     <string name="button_confirm_unpair">Disconnect</string>
     <string name="unpair_title">Disconnect this device?</string>
-    <string name="unpair_message">This revokes access on the server and stops automatic sync. An internet connection is required. Sign in again to reconnect.</string>
+    <string name="unpair_message">This clears the diary on this phone, including unsent changes. It revokes access on the server and stops automatic sync. An internet connection is required. Sign in again to reconnect.</string>
     <string name="privacy_title">Privacy and permissions</string>
-    <string name="privacy_message">Nutrition reads daily step totals and Garmin exercise sessions from Health Connect. It sends the date, step total, and observation time, plus each Garmin session identifier, modification time, start and end times with source offsets, type, active calories, and distance. It does not send individual step events, routes, heart rate, or basal calories. Step access works without activity permissions. Background access is optional. Sign-in opens your system browser. Short-lived access and renewable credentials are encrypted with Android Keystore, excluded from backups, and renewed silently for sync. You can revoke access in Health Connect or disconnect this device from Settings.</string>
-    <string name="about_message">Nutrition connects Health Connect to your Nutrition account. This version syncs daily step totals and Garmin activities with active calories, duration, and distance.\n\n%1$s</string>
+    <string name="privacy_message">Nutrition stores your diary, foods and measurements on this phone for offline use. Changes sync to your account when you reconnect. Disconnect to remove the local diary. Label photos are read on this device. Barcode lookup checks your database first and may send a missing barcode to Open Food Facts.\n\nNutrition reads daily step totals and Garmin exercise sessions from Health Connect. It sends the date, step total, and observation time, plus each Garmin session identifier, modification time, start and end times with source offsets, type, active calories, and distance. It does not send individual step events, routes, heart rate, or basal calories. Step access works without activity permissions. Background access is optional. Sign-in opens your system browser. Short-lived access and renewable credentials are encrypted with Android Keystore, excluded from backups, and renewed silently for sync. You can revoke access in Health Connect or disconnect this device from Settings.</string>
+    <string name="about_message">Log meals, track nutrition and record measurements. Health Connect syncs your steps and Garmin activities.\n\n%1$s</string>
     <string name="message_steps_granted">Health data access allowed</string>
     <string name="message_steps_denied">Allow steps or all Garmin activity permissions to sync</string>
     <string name="message_background_unavailable">This device does not support background health-data access</string>
@@ -52,4 +52,6 @@
     <string name="message_sync_failed">Sync could not be completed</string>
 
     <string name="message_health_screen_missing">Could not open Health Connect</string>
+    <string name="widget_log">+ Log food</string>
+    <string name="widget_scan">Scan barcode</string>
 </resources>

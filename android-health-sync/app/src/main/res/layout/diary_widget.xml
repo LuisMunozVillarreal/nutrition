@@ -1,0 +1,17 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:id="@+id/widget_open" android:orientation="vertical" android:gravity="center_vertical"
+    android:background="@drawable/widget_background" android:paddingHorizontal="16dp" android:paddingVertical="8dp">
+    <TextView android:id="@+id/widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/app_name" android:textColor="#9BF7DA" android:textStyle="bold" android:textSize="13sp" />
+    <TextView android:id="@+id/widget_balance" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="19sp" />
+    <TextView android:id="@+id/widget_macros" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#E3EEFF" android:textSize="14sp" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:orientation="horizontal">
+        <TextView android:id="@+id/widget_log" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+            android:gravity="center_vertical" android:text="@string/widget_log" android:textStyle="bold" android:textColor="#9BF7DA" />
+        <TextView android:id="@+id/widget_scan" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+            android:gravity="center" android:text="@string/widget_scan" android:textStyle="bold" android:textColor="#9BF7DA" />
+    </LinearLayout>
+</LinearLayout>

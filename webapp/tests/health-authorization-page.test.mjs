@@ -20,6 +20,8 @@ test('requires an explicit consent click and shows the signed-in account', async
   expect(screen.getByText(/user@example.com/)).toBeTruthy()
   expect(screen.getByText(/daily step totals and Garmin exercise activities/)).toBeTruthy()
   expect(screen.getByText(/active calories, duration, and distance/)).toBeTruthy()
+  expect(screen.getByText(/edit and delete meal entries/)).toBeTruthy()
+  expect(screen.getByText(/weight and body fat/)).toBeTruthy()
   expect(state.consent).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Could not connect'))

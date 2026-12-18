@@ -253,6 +253,7 @@ class SettingsActivity : ComponentActivity() {
                     setBusy(true)
                     try {
                         coordinator.disconnect()
+                        com.nutrition.healthsync.daily.diary(applicationContext).disconnect()
                         PeriodicSyncScheduler.cancel(this@SettingsActivity)
                         refreshState(getString(R.string.message_unpaired))
                     } catch (_: Exception) {

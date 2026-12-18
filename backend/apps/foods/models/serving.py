@@ -48,6 +48,21 @@ class Serving(NutritionDeletionMixin, Nutrients):
         default=UNIT_GRAM,
     )
 
+    @classmethod
+    def visible_to(cls, user_id: int) -> models.QuerySet["Serving"]:
+        """Include shared servings and only the current user's private labels.
+
+        Args:
+            user_id: Authenticated account ID.
+
+        Returns:
+            Servings that may be selected for this user's intakes.
+        """
+        return cls.objects.filter(
+            models.Q(food__personalfood__isnull=True)
+            | models.Q(food__personalfood__owner_id=user_id)
+        )
+
     def __str__(self) -> str:
         """Get string representation of the object.
 
