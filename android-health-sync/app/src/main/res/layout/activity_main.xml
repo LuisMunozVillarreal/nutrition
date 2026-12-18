@@ -19,7 +19,7 @@
         android:paddingEnd="8dp"
         app:menu="@menu/main_menu"
         app:title="@string/app_name"
-        app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge" />
+        app:titleTextAppearance="@style/AppTitle" />
 
     <ScrollView
         android:id="@+id/main_scroll"
@@ -51,7 +51,7 @@
                         android:textAllCaps="true" android:letterSpacing="0.08" android:textSize="12sp"
                         android:drawablePadding="6dp" android:gravity="center_vertical" />
                     <TextView android:id="@+id/text_status" style="@style/HomeLabel"
-                        android:layout_marginTop="12dp" android:textSize="31sp" android:textStyle="bold"
+                        android:layout_marginTop="12dp" android:textSize="31sp" android:textFontWeight="700"
                         android:letterSpacing="-0.04" android:textColor="#FFFFFF"
                         android:text="@string/status_checking" android:accessibilityLiveRegion="polite" />
                     <TextView android:id="@+id/text_last_sync" style="@style/HomeMeta"

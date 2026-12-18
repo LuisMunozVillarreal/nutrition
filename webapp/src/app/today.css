@@ -21,7 +21,7 @@
 .today-header h1,
 .today-page h2,
 .today-balance strong {
-  font: 400 clamp(32px, 3.6vw, 50px)/1.08 var(--display);
+  font: 750 clamp(32px, 3.6vw, 50px)/1.08 var(--font-body), sans-serif;
   letter-spacing: -0.03em;
 }
 
@@ -83,14 +83,15 @@
   gap: 14px;
   min-height: 290px;
   border-radius: 24px;
-  background: #133e32 url('/harvest.svg') right center / 45% auto no-repeat;
-  color: #fffef1;
+  background: url('/harvest.svg') right center / 45% auto no-repeat,
+    linear-gradient(117deg, #102664, #204bc5);
+  color: #fff;
   padding: 32px 0 32px 5%;
 }
 
 .today-balance > * { width: 52%; }
 .today-balance h2 {
-  color: var(--lime);
+  color: var(--mint);
   font-family: inherit;
   font-weight: 800;
   font-size: 12px;
@@ -105,9 +106,9 @@
   overflow-wrap: anywhere;
 }
 
-.today-balance p { color: #e1eddf; }
-.today-track { height: 8px; background: #476b5e; border-radius: 8px; }
-.today-track > div { height: 100%; border-radius: inherit; background: var(--lime); }
+.today-balance p { color: #e7edff; }
+.today-track { height: 8px; background: #ffffff40; border-radius: 8px; }
+.today-track > div { height: 100%; border-radius: inherit; background: var(--mint); }
 
 .today-diary { margin-top: 28px; }
 .today-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }

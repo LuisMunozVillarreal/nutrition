@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Nutrition Sync</string>
+    <string name="app_name">Nutrition</string>
 
     <string name="status_checking">Checking…</string>
     <string name="status_ready">Ready to sync</string>
