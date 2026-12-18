@@ -1,6 +1,6 @@
 # Nutrition para Android
 
-La aplicación abre **Today**. Usa **+** para registrar comidas, **Diary** para revisar otras fechas y **Foods** para buscar alimentos y recetas. En **Settings** puedes iniciar sesión, gestionar Health Connect y consultar el último envío. Si vienes de Nutrition Sync, vuelve a iniciar sesión una vez para autorizar el diario. Los permisos anteriores de sincronización no dan acceso al diario.
+La aplicación abre **Today**. Pulsa **Log weight** debajo de la fecha para registrar tu peso en kg. El porcentaje de grasa corporal es opcional. Usa **+** para registrar comidas, **Diary** para revisar otras fechas y **Foods** para buscar alimentos y recetas. En **Settings** puedes iniciar sesión, gestionar Health Connect y consultar el último envío. Si vienes de Nutrition Sync, vuelve a iniciar sesión una vez para autorizar el diario. Los permisos anteriores de sincronización no dan acceso al diario.
 
 El primer acceso requiere conexión. El diario conserva los datos descargados para usarlos sin red. Revisa los cambios pendientes antes de desconectar la cuenta, ya que al desconectarla se elimina la copia local. El widget muestra los totales guardados y permite registrar alimentos o escanear un código. La lectura de etiquetas se realiza en el dispositivo. Comprueba la ración y los nutrientes antes de guardar.
 

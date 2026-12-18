@@ -30,6 +30,7 @@
     <string name="daily_home_discard_button">Discard</string>
     <string name="daily_home_changed">Changes have updated. Review them again.</string>
     <string name="daily_home_measure">Measurements</string>
+    <string name="daily_home_log_weight">Log weight</string>
     <string name="daily_home_scan">Scan barcode</string>
     <string name="daily_home_previous">Previous day</string>
     <string name="daily_home_next">Next day</string>

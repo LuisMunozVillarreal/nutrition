@@ -1,11 +1,14 @@
 package com.nutrition.healthsync.daily
 
+import android.content.DialogInterface
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -62,7 +65,8 @@ class DailyHomeActivityTest {
         override suspend fun disconnect() = Unit
         override suspend fun save(entries: List<Entry>) = Unit
         override suspend fun delete(entry: Entry) = Unit
-        override suspend fun measure(value: Measure) = Unit
+        val readings = mutableListOf<Measure>()
+        override suspend fun measure(value: Measure) { readings.add(value) }
         override suspend fun lookup(barcode: String): Food? = null
     }
 
@@ -74,6 +78,41 @@ class DailyHomeActivityTest {
         idle()
     }
     private fun Host.nav() = views().filterIsInstance<BottomNavigationView>().first()
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp")
+    fun `Today offers weight entry without scrolling and saves a weight alone`() {
+        val controller = Robolectric.buildActivity(Host::class.java)
+        val host = controller.get()
+        val store = host.store
+        store.state.value = store.state.value.copy(snapshot = store.state.value.snapshot.copy(
+            measurements = listOf(Measure(store.today, 73.0, 19.0), Measure(store.today, 72.5, 18.5)),
+        ))
+        controller.setup()
+        try {
+            idle()
+            val button = host.views().filterIsInstance<TextView>().singleOrNull { it.text.toString() == "Log weight" }
+            checkNotNull(button) { "Today needs a Log weight button" }
+            val visible = Rect()
+            assertTrue(button.getGlobalVisibleRect(visible))
+            assertEquals(button.height, visible.height())
+            assertTrue(visible.height() >= host.dp(48))
+            host.tap("Log weight")
+            val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+            val weight = dialog.currentFocus as EditText
+            assertEquals("Weight (kg)", weight.hint.toString())
+            weight.setText("72.4")
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            idle()
+            val reading = store.readings.single()
+            assertEquals(72.4, reading.weight, 0.0)
+            assertNull(reading.bodyFat)
+            assertEquals(store.today, reading.date)
+            assertFalse(dialog.isShowing)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 
     // Cross a local date boundary without waiting for midnight or changing the device clock.
     private fun afterDateChange(before: Host.() -> Unit = {}, check: Host.(String) -> Unit) {
