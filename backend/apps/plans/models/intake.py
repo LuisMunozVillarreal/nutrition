@@ -146,7 +146,7 @@ def writes_relation(kwargs: dict[str, Any], field: str) -> bool:
 def validate_intake_owner(
     intakes: models.QuerySet, user_id: int, field: str
 ) -> None:
-    """Reject calendar transfers that would expose another owner's label.
+    """Keep private labels and linked purchases in their original account.
 
     Args:
         intakes: Persisted entries affected by the move.
@@ -154,7 +154,7 @@ def validate_intake_owner(
         field: Parent relation to flag in the admin form.
 
     Raises:
-        ValidationError: If any private serving belongs to someone else.
+        ValidationError: If a transfer would expose private food or stock.
     """
     if (
         intakes.filter(food__food__personalfood__isnull=False)
@@ -162,6 +162,14 @@ def validate_intake_owner(
         .exists()
     ):
         raise ValidationError({field: "Serving not found"})
+    if (
+        intakes.filter(cupboard_item_consumption__isnull=False)
+        .exclude(day__plan__user_id=user_id)
+        .exists()
+    ):
+        raise ValidationError(
+            {field: "Cannot transfer entries linked to cupboard stock"}
+        )
 
 
 def _restore_omitted_relations(
@@ -198,10 +206,16 @@ def lock_intake_cupboard_rows(
     consumption_model = apps.get_model("foods", "CupboardItemConsumption")
     item_model = apps.get_model("foods", "CupboardItem")
     item_ids = set()
-    if previous is not None:
+    # A diary copy reads the original purchase even if it is finished. Lock
+    # it together with the destination, never separately in source order.
+    basis = getattr(intake, "_stock_basis", None)
+    source_id = (
+        basis[0] if basis is not None else getattr(previous, "pk", None)
+    )
+    if source_id is not None:
         item_ids.update(
             consumption_model.objects.using(using)
-            .filter(intake_id=previous.pk)
+            .filter(intake_id=source_id)
             .values_list("item_id", flat=True)
         )
     if intake.food_id is not None:

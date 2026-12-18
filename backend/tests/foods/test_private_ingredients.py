@@ -7,17 +7,25 @@ from django.db.models import ProtectedError
 from django.urls import reverse
 
 from apps.foods.models import PersonalFood, RecipeIngredient, Serving
+from apps.foods.models.units import UNIT_CONTAINER, UNIT_UNIT
+from apps.health_sync.diary_writes import _serving
 
 pytestmark = pytest.mark.django_db
+
+LABEL = {
+    "name": "Private label",
+    "serving": "Slice",
+    "kcal": 120,
+    "protein": 8,
+    "carbs": 22,
+    "fat": 0,
+}
 
 
 @pytest.fixture
 def private_serving(admin_user):
     """Make a label private even to recipes edited by its owner."""
-    food = PersonalFood.objects.create(
-        owner=admin_user, name="Private label", serving_label="Slice"
-    )
-    return Serving.objects.create(food=food)
+    return _serving(admin_user, LABEL)
 
 
 def test_private_ingredient_create_rejected(recipe, private_serving, food):
@@ -68,21 +76,52 @@ def test_private_serving_cannot_change_visibility(private_serving, food, user):
 def test_new_serving_with_explicit_key_can_be_private(user):
     """An explicit primary key only restricts an existing serving."""
     food = PersonalFood.objects.create(owner=user, name="Label")
-    new = Serving.objects.create(pk=99, food=food)
-    new.serving_size = 25
-    new.save()
+    new = Serving.objects.create(pk=99, food=food, serving_size=25)
     new.refresh_from_db()
     assert new.food_id == food.pk
     assert new.serving_size == 25
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("serving_size", 2),
+        ("serving_unit", UNIT_CONTAINER),
+        ("fat_g", 10),
+        ("salt_g", 1),
+    ],
+)
+@pytest.mark.parametrize("partial", [False, True])
+def test_reviewed_serving_is_immutable(private_serving, field, value, partial):
+    """Reject changes even to zero and unset nutrients on a reviewed label."""
+    original = getattr(private_serving, field)
+    setattr(private_serving, field, value)
+    with pytest.raises(ValidationError):
+        private_serving.save(update_fields=[field] if partial else None)
+    private_serving.refresh_from_db()
+    assert getattr(private_serving, field) == original
+    assert private_serving.energy_kcal == LABEL["kcal"]
+
+
+def test_partial_save_cannot_rescale_private_nutrients(private_serving):
+    """An unsaved portion change cannot feed a nutrient-only write."""
+    private_serving.serving_size = 2
+    with pytest.raises(ValidationError):
+        private_serving.save(update_fields=["energy_kcal"])
+    private_serving.refresh_from_db()
+    assert private_serving.energy_kcal == LABEL["kcal"]
+    assert private_serving.serving_size == 1
 
 
 def test_shared_serving_can_change_shared_food(serving, food_factory):
     """Allow normal catalogue corrections."""
     target = food_factory(name="Replacement")
     serving.food = target
+    serving.serving_size = 50
     serving.save()
     serving.refresh_from_db()
     assert serving.food == target
+    assert serving.energy_kcal == target.energy_kcal / 2
 
 
 def test_private_serving_cannot_move_within_owner(private_serving, admin_user):
@@ -157,6 +196,34 @@ def test_serving_admin_shared_delete(logged_in_admin_client, serving):
     assert not Serving.objects.filter(pk=serving.pk).exists()
 
 
+def test_admin_cannot_rescale_reviewed_label(
+    logged_in_admin_client, admin_user, private_serving
+):
+    """Reusing a reviewed label must yield the original portion and macros."""
+    url = reverse("admin:foods_serving_change", args=[private_serving.pk])
+    form = logged_in_admin_client.get(url).context["adminform"].form
+    data = {
+        **form.initial,
+        "food": private_serving.food_id,
+        "serving_size": 2,
+        "serving_unit": UNIT_UNIT,
+        "fat_g": 10,
+        "intakes-TOTAL_FORMS": 0,
+        "intakes-INITIAL_FORMS": 0,
+        "_save": "Save",
+    }
+    result = logged_in_admin_client.post(
+        url, {key: value for key, value in data.items() if value is not None}
+    )
+    reused = _serving(admin_user, LABEL)
+    assert reused.pk == private_serving.pk
+    assert reused.energy_kcal == LABEL["kcal"]
+    assert reused.fat_g == LABEL["fat"]
+    assert (reused.serving_size, reused.serving_unit) == (1, UNIT_UNIT)
+    assert result.status_code == 403
+    assert not form.fields
+
+
 @pytest.mark.parametrize("move", ["to_private", "to_shared", "same_owner"])
 def test_serving_admin_rejects_cross_boundary_post(
     logged_in_admin_client, recipe_ingredient, private_serving, move
@@ -184,11 +251,15 @@ def test_serving_admin_rejects_cross_boundary_post(
     result = logged_in_admin_client.post(
         url, {key: value for key, value in data.items() if value is not None}
     )
-    assert result.status_code == 200
-    assert "food" in result.context["adminform"].form.errors
-    assert form.fields["food"].clean(original).pk == original
-    with pytest.raises(ValidationError):
-        form.fields["food"].clean(target.food_id)
+    if move == "to_private":
+        assert result.status_code == 200
+        assert "food" in result.context["adminform"].form.errors
+        assert form.fields["food"].clean(original).pk == original
+        with pytest.raises(ValidationError):
+            form.fields["food"].clean(target.food_id)
+    else:
+        assert result.status_code == 403
+        assert "food" not in form.fields
     source.refresh_from_db()
     assert source.food_id == original
 

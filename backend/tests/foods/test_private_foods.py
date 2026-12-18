@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.foods.models import CupboardItem, PersonalFood
+from apps.foods.models import CupboardItem, Food, PersonalFood
 
 pytestmark = pytest.mark.django_db
 
@@ -90,6 +90,17 @@ def test_cupboard_cannot_switch_to_label(cupboard_item, label):
         cupboard_item.save(update_fields=["food_id"])
     cupboard_item.refresh_from_db()
     assert cupboard_item.food_id == original
+
+
+def test_cupboard_save_preserves_one_shot_fields(cupboard_item, admin_user):
+    """Checking the food relation must not consume the fields Django saves."""
+    food = Food.objects.create(name="Replacement food")
+    cupboard_item.food = food
+    cupboard_item.owner = admin_user
+    cupboard_item.save(update_fields=iter(["food_id", "owner"]))
+    cupboard_item.refresh_from_db()
+    assert cupboard_item.food_id == food.pk
+    assert cupboard_item.owner_id == admin_user.pk
 
 
 def test_private_cupboard_row_hidden(

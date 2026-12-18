@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import Any
 
+from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 from django.db.models.signals import (
     post_delete,
@@ -289,6 +290,12 @@ def _apply_logged_stock(
         .filter(intake_id=source_id)
         .first()
     )
+    if (
+        link is not None
+        and _lock_cupboard_item(link, using).owner_id
+        != instance.day.plan.user_id
+    ):
+        raise ValidationError("Cupboard item not found")
     if created:
         item = _intake_cupboard_item(instance, using)
         if item is None:
@@ -456,8 +463,20 @@ def lock_cupboard_item_before_deletion(
         instance (CupboardItemConsumption): instance that will be deleted.
         using (str): database alias used by the deletion.
         kwargs (Any): keyword arguments.
+
+    Raises:
+        ValidationError: If the deleted intake links to another user's stock.
     """
     cupboard_item = _lock_cupboard_item(instance, using)
+    if (
+        isinstance(kwargs.get("origin"), Intake)
+        and not Intake.objects.using(using)
+        .filter(
+            pk=instance.intake_id, day__plan__user_id=cupboard_item.owner_id
+        )
+        .exists()
+    ):
+        raise ValidationError("Cupboard item not found")
     _reconcile_manual_consumed_perc(cupboard_item)
 
 

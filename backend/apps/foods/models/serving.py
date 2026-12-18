@@ -66,28 +66,21 @@ class Serving(NutritionDeletionMixin, Nutrients):
             | models.Q(food__personalfood__owner_id=user_id)
         )
 
-    def parent_choices(
-        self, using: str | None = None
-    ) -> models.QuerySet[Food]:
-        """Keep each private serving attached to its original label.
+    def is_private(self, using: str | None = None) -> bool:
+        """Check the persisted label, not a possibly reassigned parent.
 
         Args:
-            using: Database alias for both sides of the move.
+            using: Database alias for the lookup.
 
         Returns:
-            Shared foods for catalogue edits, or the original private food.
+            Whether this serving belongs to a reviewed personal food.
         """
-        foods = Food.objects.using(using)
-        current = (
+        return (
             type(self)
             .objects.using(using)
-            .filter(pk=self.pk)
-            .values_list("food__personalfood__pk", flat=True)
-            .first()
+            .filter(pk=self.pk, food__personalfood__isnull=False)
+            .exists()
         )
-        if current is None:
-            return foods.filter(personalfood__isnull=True)
-        return foods.filter(pk=current)
 
     def __str__(self) -> str:
         """Get string representation of the object.
@@ -184,7 +177,7 @@ class Serving(NutritionDeletionMixin, Nutrients):
             kwargs (dict): keyword arguments.
 
         Raises:
-            ValidationError: If a move or addition violates label ownership.
+            ValidationError: If a write would alter a reviewed label.
         """
         using = kwargs.get("using") or router.db_for_write(
             type(self), instance=self
@@ -192,9 +185,12 @@ class Serving(NutritionDeletionMixin, Nutrients):
         servings = type(self).objects.using(using)
         with transaction.atomic(using=using):
             if self.pk is not None and servings.filter(pk=self.pk).exists():
+                # A reviewed serving is a snapshot. Even a nutrient-only
+                # update could recalculate it from an unsaved portion size.
                 if (
-                    not self.parent_choices(using)
-                    .filter(pk=self.food_id)
+                    self.is_private(using)
+                    or not Food.objects.using(using)
+                    .filter(pk=self.food_id, personalfood__isnull=True)
                     .exists()
                 ):
                     raise ValidationError({"food": "Food not found"})
