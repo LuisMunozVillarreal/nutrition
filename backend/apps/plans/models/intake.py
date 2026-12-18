@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, cast
 
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, router, transaction
 from django.utils import timezone
 
@@ -16,6 +16,10 @@ from apps.plans.locks import (
     lock_plan_aggregate_rows,
     lock_plan_owner,
 )
+
+
+class PurchaseOwnershipError(ValidationError, PermissionDenied):
+    """Keep diary validation errors while denying late admin writes with 403."""
 
 
 class _IntakeOwnerChanged(Exception):
@@ -201,7 +205,8 @@ def lock_intake_cupboard_rows(
         A scoped bundle containing every old and destination cupboard row.
 
     Raises:
-        ValidationError: If the locked day's owner cannot use the serving.
+        ValidationError: If the source purchase or destination serving is
+            unavailable to its respective owner.
     """
     consumption_model = apps.get_model("foods", "CupboardItemConsumption")
     item_model = apps.get_model("foods", "CupboardItem")
@@ -212,12 +217,16 @@ def lock_intake_cupboard_rows(
     source_id = (
         basis[0] if basis is not None else getattr(previous, "pk", None)
     )
+    source_item_id = None
     if source_id is not None:
-        item_ids.update(
+        source_item_id = (
             consumption_model.objects.using(using)
             .filter(intake_id=source_id)
             .values_list("item_id", flat=True)
+            .first()
         )
+        if source_item_id is not None:
+            item_ids.add(source_item_id)
     if intake.food_id is not None:
         # Use the locked destination plan and the stored serving, not either
         # caller-supplied relation, before calculating stock or nutrients.
@@ -247,7 +256,14 @@ def lock_intake_cupboard_rows(
             item_ids.add(candidate_id)
     from apps.foods.cupboard_locks import lock_cupboard_items
 
-    return lock_cupboard_items(item_ids, using)
+    locks = lock_cupboard_items(item_ids, using)
+    # A move can change the destination owner. Only the locked original day
+    # can authorize removing the old link, including when food is cleared.
+    if previous is not None and source_item_id is not None:
+        source = locks.items_by_pk.get(source_item_id)
+        if source is None or source.owner_id != previous.day.plan.user_id:
+            raise PurchaseOwnershipError("Cupboard item not found")
+    return locks
 
 
 class IntakeQuerySet(models.QuerySet):
@@ -556,6 +572,7 @@ class Intake(Nutrients):
         )
         if previous.day_id not in day_ids:
             raise _IntakeOwnerChanged
+        previous.day = locked_days[previous.day_id]
         return previous
 
     def _clear_write_locks(self) -> None:

@@ -1,11 +1,13 @@
 """Protect historical diary links to other accounts' purchases."""
 
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 from django.core.cache import cache
 
 from apps.foods import cupboard_locks
+from apps.health_sync.diary_writes import _entry_day
 from apps.health_sync.models import DiaryMutation
 from apps.plans.models import Intake, WeekPlan
 from tests.health_sync.test_diary import _change, _save, _send, _tokens
@@ -61,6 +63,73 @@ def test_reject_foreign_purchase_history(client, transferred_log, operation):
     assert original.consumptions.get().consumed_amount == 100
     assert original.consumed_perc == Decimal("31.25")
     assert not current.consumptions.exists()
+
+
+@pytest.fixture
+def unlinked_log(
+    day,
+    week_plan_factory,
+    user_factory,
+    food_product_factory,
+    cupboard_item_factory,
+):
+    """Log a shared food before either owner buys stock."""
+    user = day.plan.user
+    destination = week_plan_factory(
+        user=user,
+        measurement=day.plan.measurement,
+        start_date=day.day + timedelta(weeks=1),
+    )
+    product = food_product_factory()
+    serving = product.servings.get(serving_size=100, serving_unit="g")
+    item = Intake.objects.create(day=day, food=serving, meal="lunch")
+    original = cupboard_item_factory(food=product, owner=user)
+    other = cupboard_item_factory(food=product, owner=user_factory())
+    return item, destination, original, other
+
+
+@pytest.mark.parametrize("operation", ["copy", "move", "new"])
+def test_reject_destination_transferred_after_lookup(
+    client, unlinked_log, operation, mocker
+):
+    """Reject a week transferred between day lookup and aggregate locking."""
+    item, destination, original, other = unlinked_log
+    token = _tokens(client, original.owner)["access_token"]
+    revision = item.updated_at.isoformat()
+    if operation == "copy":
+        reference = {"sourceId": str(item.pk), "sourceRevision": revision}
+    elif operation == "move":
+        reference = {"id": str(item.pk), "revision": revision}
+    else:
+        reference = {"food": {"id": str(item.food_id)}}
+    change = _save(
+        original.owner, date=destination.start_date.isoformat(), **reference
+    )
+
+    def transfer_after_lookup(*args, **kwargs):
+        day = _entry_day(*args, **kwargs)
+        assert day.plan_id == destination.pk
+        WeekPlan.objects.filter(pk=destination.pk).update(user=other.owner)
+        return day
+
+    mocker.patch(
+        "apps.health_sync.diary_writes._entry_day", transfer_after_lookup
+    )
+    result = _send(client, token, change)
+    assert result.status_code == 409
+    assert result.json() == {
+        "error": "Diary changed. Refresh and review this change."
+    }
+    assert not DiaryMutation.objects.exists()
+    assert Intake.objects.values_list("pk", "day_id", "updated_at").get() == (
+        item.pk,
+        item.day_id,
+        item.updated_at,
+    )
+    for stock in (original, other):
+        stock.refresh_from_db()
+        assert stock.consumed_perc == 0
+        assert not stock.consumptions.exists()
 
 
 def test_copy_locks_finished_source_and_destination_together(
