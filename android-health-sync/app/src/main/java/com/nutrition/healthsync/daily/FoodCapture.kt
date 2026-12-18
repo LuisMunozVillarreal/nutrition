@@ -1,7 +1,6 @@
 package com.nutrition.healthsync.daily
 
 import android.net.Uri
-import android.text.InputType
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts.GetMultipleContents
 import androidx.activity.result.contract.ActivityResultContracts.TakePicture
@@ -10,8 +9,6 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.textfield.TextInputEditText
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -19,12 +16,34 @@ import com.nutrition.healthsync.R
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 internal fun scannedCode(format: Int, raw: String?): String? =
     if (format == Barcode.FORMAT_UPC_E) raw?.let(::expandUpce) else raw
+
+// The Play Services task can outlive its launching activity. Only retain the result sink.
+private fun scanBarcode(activity: AppCompatActivity): Deferred<String?> {
+    val code = CompletableDeferred<String?>()
+    val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(
+        Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E,
+    ).enableAutoZoom().build()
+    try {
+        GmsBarcodeScanning.getClient(activity, options).startScan().addOnCompleteListener { result ->
+            when {
+                result.isCanceled -> code.cancel()
+                result.isSuccessful -> code.complete(scannedCode(result.result.format, result.result.rawValue))
+                else -> code.complete(null)
+            }
+        }
+    } catch (_: RuntimeException) {
+        code.complete(null)
+    }
+    return code
+}
 
 internal class CaptureSession {
     val key = UUID.randomUUID().toString()
@@ -43,6 +62,7 @@ internal class CaptureSession {
 
 internal class FoodCapture(
     private val activity: AppCompatActivity,
+    val scanner: () -> Deferred<String?> = { scanBarcode(activity) },
     private val read: suspend (Uri) -> LabelPhoto = { readPhoto(activity, it) },
 ) {
     private var review: CaptureReview? = null
@@ -57,35 +77,6 @@ internal class FoodCapture(
                 detach(keep = activity.isChangingConfigurations)
             }
         })
-    }
-
-    fun scan(onCode: (String) -> Unit) {
-        val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(
-            Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E,
-        ).enableAutoZoom().build()
-        try {
-            GmsBarcodeScanning.getClient(activity, options).startScan().addOnCompleteListener { result ->
-                if (result.isCanceled || activity.isDestroyed || activity.isFinishing) return@addOnCompleteListener
-                val code = if (result.isSuccessful) scannedCode(result.result.format, result.result.rawValue) else null
-                if (code.isNullOrBlank()) manualCode(onCode) else onCode(code)
-            }
-        } catch (_: RuntimeException) {
-            manualCode(onCode)
-        }
-    }
-
-    private fun manualCode(onCode: (String) -> Unit) {
-        val field = TextInputEditText(activity).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setHint(R.string.capture_barcode)
-        }
-        MaterialAlertDialogBuilder(activity)
-            .setTitle(R.string.capture_scan_error)
-            .setView(field)
-            .setNegativeButton(R.string.capture_cancel, null)
-            .setPositiveButton(R.string.capture_lookup) { _, _ ->
-                field.text?.toString()?.takeIf { it.isNotBlank() }?.let(onCode)
-            }.show()
     }
 
     fun labels(

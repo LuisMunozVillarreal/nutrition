@@ -10,9 +10,12 @@ import com.nutrition.healthsync.storage.Pairing
 import com.nutrition.healthsync.storage.SecurePairingStore
 import com.nutrition.healthsync.sync.renewalFor
 import com.nutrition.healthsync.sync.sessionOperation
+import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
@@ -157,11 +160,29 @@ internal class DailyRepository(
         }
     }
 
+    /** Caller holds the session mutex. Identify a new grant without replaying edits. */
+    internal suspend fun prepareDisconnect(): Pairing? {
+        val pairing = credentials.loadForDisconnect() ?: return null
+        if (pairing.refreshToken == null) return pairing
+        synchronized(DiaryDisk.LOCK) { if (!disk.read().needsVerification(pairing)) return pairing }
+        if (pairing.signInRequired || pairing.refreshToken.isBlank()) throw DiaryError(SIGN_IN)
+        val fresh = fetchSnapshot(LocalDate.now().toString())
+        currentCoroutineContext().ensureActive()
+        return synchronized(DiaryDisk.LOCK) {
+            // A snapshot can rotate the grant. Pin and revoke the replacement.
+            val active = checkNotNull(credentials.loadForDisconnect())
+            check(active.baseUrl == pairing.baseUrl && !active.signInRequired) { SIGN_IN }
+            disk.write(disk.read().bind(active, fresh, forDisconnect = true))
+            active
+        }
+    }
+
     override suspend fun disconnect() = onDisk {
         sessionOperation {
+            val pairing = prepareDisconnect()
             synchronized(DiaryDisk.LOCK) {
                 publish(null, null)
-                disk.forget(credentials.loadForDisconnect())
+                disk.forget(pairing)
             }
             DiarySyncWorker.cancel(app)
         }
@@ -180,12 +201,17 @@ internal class DailyRepository(
         }
     }
 
-    private suspend fun snapshot(date: String) {
+    private suspend fun fetchSnapshot(date: String): Snapshot {
         val response = post(json.encodeToString(mapOf("action" to "snapshot", "date" to date)))
         val fresh = json.decodeFromString<Snapshot>(response)
         if (fresh.account.isBlank() || fresh.days.none { it.date == date }) {
             throw DiaryError("Nutrition returned an incomplete diary. Retry later.", retry = true)
         }
+        return fresh
+    }
+
+    private suspend fun snapshot(date: String) {
+        val fresh = fetchSnapshot(date)
         local { cache, pairing, current ->
             if (current != null && current.base.account != fresh.account) {
                 publish(null, null)

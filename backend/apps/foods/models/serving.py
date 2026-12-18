@@ -3,8 +3,9 @@
 from decimal import Decimal
 from typing import Any
 
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
-from django.db import models
+from django.db import models, router
 
 from apps.libs.utils import round_no_trailing_zeros
 
@@ -49,11 +50,11 @@ class Serving(NutritionDeletionMixin, Nutrients):
     )
 
     @classmethod
-    def visible_to(cls, user_id: int) -> models.QuerySet["Serving"]:
+    def visible_to(cls, user_id: int | None) -> models.QuerySet["Serving"]:
         """Include shared servings and only the current user's private labels.
 
         Args:
-            user_id: Authenticated account ID.
+            user_id: Authenticated account ID, or None for shared foods only.
 
         Returns:
             Servings that may be selected for this user's intakes.
@@ -62,6 +63,29 @@ class Serving(NutritionDeletionMixin, Nutrients):
             models.Q(food__personalfood__isnull=True)
             | models.Q(food__personalfood__owner_id=user_id)
         )
+
+    def parent_choices(
+        self, using: str | None = None
+    ) -> models.QuerySet[Food]:
+        """Keep existing recipe and diary references in the same account.
+
+        Args:
+            using: Database alias for both sides of the move.
+
+        Returns:
+            Shared foods for a shared serving, or the same owner's labels.
+        """
+        foods = Food.objects.using(using)
+        current = (
+            type(self)
+            .objects.using(using)
+            .filter(pk=self.pk)
+            .values_list("food__personalfood__owner_id")
+            .first()
+        )
+        if current is None:
+            return foods
+        return foods.filter(personalfood__owner_id=current[0])
 
     def __str__(self) -> str:
         """Get string representation of the object.
@@ -156,7 +180,17 @@ class Serving(NutritionDeletionMixin, Nutrients):
         Args:
             args (list): arguments.
             kwargs (dict): keyword arguments.
+
+        Raises:
+            ValidationError: If the proposed food changes serving visibility.
         """
+        if self.pk is not None:
+            using = kwargs.get("using") or router.db_for_write(
+                type(self), instance=self
+            )
+            if not self.parent_choices(using).filter(pk=self.food_id).exists():
+                raise ValidationError({"food": "Food not found"})
+
         for nutrient in NUTRIENT_LIST:
             value = getattr(self.food, nutrient)
             if value:

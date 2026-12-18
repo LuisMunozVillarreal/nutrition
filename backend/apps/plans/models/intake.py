@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from typing import Any, Iterator, cast
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 from django.utils import timezone
 
+from apps.foods.models import Serving
 from apps.foods.models.nutrients import NUTRIENT_LIST, Nutrients
 from apps.plans.locks import (
     PlanAggregateLocks,
@@ -126,6 +128,22 @@ def lock_intake_deletion_rows(
     return IntakeDeletionLocks(using, aggregate_locks, intakes, cupboard_locks)
 
 
+def _restore_omitted_relations(
+    intake: "Intake",
+    previous: "Intake | None",
+    locks: PlanAggregateLocks,
+    kwargs: dict[str, Any],
+) -> None:
+    """Use the pair Django will persist when only one relation is written."""
+    if previous is None or kwargs.get("update_fields") is None:
+        return
+    fields = kwargs["update_fields"] = frozenset(kwargs["update_fields"])
+    if fields.isdisjoint({"day", "day_id"}):
+        intake.day = locks.days_by_pk[previous.day_id]
+    if fields.isdisjoint({"food", "food_id"}):
+        intake.food_id = previous.food_id
+
+
 def lock_intake_cupboard_rows(
     intake: "Intake", previous: "Intake | None", using: str
 ) -> Any:
@@ -138,10 +156,12 @@ def lock_intake_cupboard_rows(
 
     Returns:
         A scoped bundle containing every old and destination cupboard row.
+
+    Raises:
+        ValidationError: If the locked day's owner cannot use the serving.
     """
     consumption_model = apps.get_model("foods", "CupboardItemConsumption")
     item_model = apps.get_model("foods", "CupboardItem")
-    serving_model = apps.get_model("foods", "Serving")
     item_ids = set()
     if previous is not None:
         item_ids.update(
@@ -150,18 +170,24 @@ def lock_intake_cupboard_rows(
             .values_list("item_id", flat=True)
         )
     if intake.food_id is not None:
-        food_id = (
-            serving_model.objects.using(using)
-            .filter(pk=intake.food_id)
-            .values_list("food_id", flat=True)
-            .get()
-        )
+        # Use the locked destination plan and the stored serving, not either
+        # caller-supplied relation, before calculating stock or nutrients.
+        owner_id = intake.day.plan.user_id
+        try:
+            intake.food = (
+                Serving.visible_to(owner_id)
+                .using(using)
+                .select_related("food")
+                .get(pk=intake.food_id)
+            )
+        except Serving.DoesNotExist as error:
+            raise ValidationError({"food": "Serving not found"}) from error
         candidate_id = (
             item_model.objects.using(using)
             .filter(
-                food_id=food_id,
+                food_id=intake.food.food_id,
                 finished=False,
-                owner_id=intake.day.plan.user_id,
+                owner_id=owner_id,
             )
             .order_by("pk")
             .values_list("pk", flat=True)
@@ -509,6 +535,9 @@ class Intake(Nutrients):
             try:
                 with transaction.atomic(using=using):
                     previous = self._lock_write_rows(using)
+                    _restore_omitted_relations(
+                        self, previous, self._nutrition_locks, kwargs
+                    )
                     cupboard_locks = lock_intake_cupboard_rows(
                         self, previous, using
                     )

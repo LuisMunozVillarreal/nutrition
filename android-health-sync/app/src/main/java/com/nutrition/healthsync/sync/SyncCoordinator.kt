@@ -121,11 +121,11 @@ class SyncCoordinator(context: Context) {
         true
     }
 
-    suspend fun disconnect() = withContext(NonCancellable) {
+    suspend fun disconnect() = sessionOperation {
+        val pairing = DailyRepository(applicationContext, api).prepareDisconnect()
         // Settings can be destroyed while revocation is in flight. No new
         // session may start until local cleanup for that same grant finishes.
-        sessionOperation {
-            val pairing = pairingStore.loadForDisconnect()
+        withContext(NonCancellable) {
             if (pairing?.refreshToken != null) {
                 // Finish an ambiguous rotation first so revocation uses the current credential.
                 val active = if (pairing.pendingRefreshToken != null && !pairing.signInRequired) renewal().active() else pairing

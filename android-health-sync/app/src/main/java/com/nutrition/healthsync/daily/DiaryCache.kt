@@ -38,16 +38,25 @@ internal data class DiaryCache(
 
     fun current(pairing: Pairing?) = if (blocked || pairing?.signInRequired != false) null else bound(pairing)
 
+    fun needsVerification(pairing: Pairing) = pairing.refreshToken != null &&
+        accounts.any { it.origin == pairing.baseUrl } && bound(pairing) == null
+
     fun update(queue: DiaryQueue) = copy(accounts = listOf(accounts.first().copy(queue = queue)) + accounts.drop(1))
 
-    fun bind(pairing: Pairing, snapshot: Snapshot): DiaryCache {
+    fun bind(pairing: Pairing, snapshot: Snapshot, forDisconnect: Boolean = false): DiaryCache {
         val (matching, others) = accounts.partition {
             it.origin == pairing.baseUrl && it.queue.base.account == snapshot.account
         }
-        val queue = matching.singleOrNull()?.queue?.merge(snapshot) ?: DiaryQueue(snapshot)
+        check(matching.size <= 1) { "Cannot identify a unique diary archive." }
+        val previous = matching.singleOrNull()?.queue
+        // Remember the verified owner for a retry even if revocation succeeds
+        // but the wipe fails. Never expose, merge or schedule this queue.
+        val queue = if (forDisconnect) previous ?: DiaryQueue(Snapshot(account = snapshot.account))
+            else previous?.merge(snapshot) ?: DiaryQueue(snapshot)
         return DiaryCache(
             listOf(AccountDiary(pairing.baseUrl, queue)) + others,
             setOf(BrowserSignIn.challenge(checkNotNull(pairing.refreshToken))),
+            blocked = forDisconnect,
         )
     }
 }
@@ -81,7 +90,9 @@ internal class DiaryDisk(context: Context) {
     }
 
     fun forget(pairing: Pairing?) {
+        if (pairing?.refreshToken == null) return
         val cache = read()
+        check(!cache.needsVerification(pairing)) { "Verify the diary account before disconnecting." }
         if (cache.bound(pairing) == null) return
         val retained = cache.accounts.drop(1)
         if (retained.isEmpty()) {

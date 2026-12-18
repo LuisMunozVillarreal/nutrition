@@ -4,9 +4,13 @@ import copy
 import datetime
 from typing import Any, Dict
 
+from django import forms
 from django.contrib import admin, messages
+from django.contrib.admin.options import BaseModelAdmin
+from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
+from apps.foods.models import Serving
 from apps.foods.signals.handlers.cupboard import (
     CupboardItemConsumptionTooBigError,
 )
@@ -23,8 +27,70 @@ class IntakePictureInline(admin.TabularInline):
     show_change_link = True
 
 
+class IntakeForm(forms.ModelForm):
+    """Check the destination day even when the editor owns the label."""
+
+    def clean(self) -> dict[str, Any]:
+        """Reject mismatched pairs before standalone or inline saves.
+
+        Returns:
+            Validated intake fields.
+        """
+        super().clean()
+        data = self.cleaned_data
+        day, serving = data.get("day"), data.get("food")
+        if (
+            day
+            and serving
+            and not Serving.visible_to(day.plan.user_id)
+            .filter(pk=serving.pk)
+            .exists()
+        ):
+            self.add_error("food", "Serving not found")
+        return data
+
+
+class IntakeAccessMixin(BaseModelAdmin):
+    """Apply the same private serving policy to every intake editor."""
+
+    form = IntakeForm
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet:
+        """Exclude intakes whose labels the editor cannot see.
+
+        Args:
+            request: Admin request.
+
+        Returns:
+            Visible intakes, including manual entries.
+        """
+        visible = Serving.visible_to(request.user.pk)
+        return (
+            super()
+            .get_queryset(request)
+            .filter(Q(food__isnull=True) | Q(food__in=visible))
+        )
+
+    def get_field_queryset(
+        self, db: str | None, db_field: Any, request: HttpRequest
+    ) -> QuerySet | None:
+        """Apply autocomplete visibility to submitted IDs as well.
+
+        Args:
+            db: Database alias.
+            db_field: Relationship being edited.
+            request: Admin request.
+
+        Returns:
+            Visible servings or the default choices for other fields.
+        """
+        if db_field.name == "food":
+            return Serving.visible_to(request.user.pk).using(db)
+        return super().get_field_queryset(db, db_field, request)
+
+
 @admin.register(Intake)
-class IntakeAdmin(admin.ModelAdmin):
+class IntakeAdmin(IntakeAccessMixin, admin.ModelAdmin):
     """Intake admin class."""
 
     # pylint: disable=duplicate-code
@@ -147,7 +213,7 @@ class IntakeAdmin(admin.ModelAdmin):
             return HttpResponseRedirect(request.path)
 
 
-class IntakeInlineBase:
+class IntakeInlineBase(IntakeAccessMixin):
     """Intake inline class."""
 
     # pylint: disable=too-few-public-methods

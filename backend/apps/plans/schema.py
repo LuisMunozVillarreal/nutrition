@@ -480,8 +480,9 @@ class PlanQuery:
         if user is None or not user.is_authenticated:
             return []
 
+        visible = Serving.visible_to(user.pk)
         ranked = list(
-            Intake.objects.filter(day__plan__user=user, food__isnull=False)
+            Intake.objects.filter(day__plan__user=user, food__in=visible)
             .values("food_id")
             .annotate(
                 use_count=models.Count("id"),
@@ -491,7 +492,7 @@ class PlanQuery:
         )
         servings = {
             serving.id: serving
-            for serving in Serving.objects.filter(
+            for serving in visible.filter(
                 id__in=[row["food_id"] for row in ranked]
             ).select_related("food")
         }

@@ -12,6 +12,18 @@ import kotlinx.coroutines.isActive
 /** Retain only data across configuration changes, never a dialog, activity or callback. */
 internal class MealEditorState : ViewModel() {
     var review: MealDraft? = null
+    var lookup: BarcodeLookup? = null
+    var scan: BarcodeScan? = null
+
+    fun cancelScan() {
+        scan?.result?.cancel()
+        scan = null
+    }
+
+    suspend fun lookup(store: DiaryStore, request: BarcodeLookup, barcode: String): Food? {
+        val result = request.result ?: viewModelScope.async { store.lookup(barcode) }.also { request.result = it }
+        return result.await()
+    }
 
     // Rotating cancels the old form's await, not the accepted write. The new form joins it.
     suspend fun save(store: DiaryStore, session: MealDraft, entry: Entry?) {
@@ -26,8 +38,16 @@ internal class MealEditorState : ViewModel() {
     }
 
     override fun onCleared() {
+        cancelScan()
         review?.capture?.clear()
     }
+}
+
+internal class BarcodeScan(val owner: String, val date: String, val meal: String, val result: Deferred<String?>)
+
+internal class BarcodeLookup(val owner: String, val date: String, val meal: String, val raw: String?) {
+    var result: Deferred<Food?>? = null
+    var correction: String? = null
 }
 
 internal class MealDraft(

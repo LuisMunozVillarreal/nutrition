@@ -1,6 +1,7 @@
 package com.nutrition.healthsync.daily
 
 import android.content.DialogInterface
+import android.text.InputType
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
@@ -9,6 +10,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputLayout
@@ -19,6 +21,10 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+// Python str.isprintable rejects Unicode categories C and Z except the ASCII space.
+private val labelSpace = Regex("\\p{Zs}")
+private val nonPrintable = Regex("[\\p{C}\\p{Zl}\\p{Zp}]")
 
 class MealEditor internal constructor(
     private val activity: AppCompatActivity,
@@ -37,6 +43,7 @@ class MealEditor internal constructor(
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
                 val form = current
+                if (form != null && !form.dialog.isShowing) discardReview()
                 current = null
                 form?.dialog?.dismiss()
             }
@@ -45,8 +52,16 @@ class MealEditor internal constructor(
             if (draft.owner.isNotEmpty() && draft.owner == state.ownerKey) showReview(draft)
             else discardReview()
         }
+        retained.lookup?.let { request ->
+            if (request.owner.isNotEmpty() && request.owner == state.ownerKey) showLookup(request)
+            else discardReview()
+        }
+        retained.scan?.let { request ->
+            if (request.owner == state.ownerKey) awaitScan(request) else retained.cancelScan()
+        }
         activity.lifecycleScope.launch {
             store.state.collect { latest ->
+                retained.scan?.let { if (it.owner != latest.ownerKey) retained.cancelScan() }
                 val form = current ?: return@collect
                 if (form.account != latest.ownerKey) {
                     discardReview()
@@ -57,6 +72,9 @@ class MealEditor internal constructor(
     }
 
     private fun discardReview() {
+        retained.cancelScan()
+        retained.lookup?.result?.cancel()
+        retained.lookup = null
         capture.cancel()
         retained.review?.capture?.clear()
         retained.review = null
@@ -65,6 +83,8 @@ class MealEditor internal constructor(
     private fun text(id: Int, vararg values: Any) = activity.getString(id, *values)
     private fun form(title: Int, action: Int? = null): MealForm {
         if (current != null) discardReview()
+        // Restoring the underlying review does not supersede a scan launched over it.
+        else if (retained.review == null) retained.cancelScan()
         current?.dialog?.dismiss()
         return MealForm(activity, state.ownerKey, title, action).also { next ->
             current = next
@@ -320,9 +340,10 @@ class MealEditor internal constructor(
             }
             if (portions.isEmpty()) return@show
             val entries = portions.map { (entry, field) ->
-                val copy = Entry(date = to, meal = target, food = entry.food, quantity = field.quantity() ?: return@show)
-                if (entry.revision.isBlank() || entry.id.isBlank()) copy
-                else copy.copy(sourceId = entry.id, sourceRevision = entry.revision)
+                val confirmed = entry.id.isNotBlank() && entry.revision.isNotBlank()
+                Entry(date = to, meal = target, food = entry.food, quantity = field.quantity() ?: return@show,
+                    sourceId = if (confirmed) entry.id else entry.sourceId,
+                    sourceRevision = if (confirmed) entry.revision else entry.sourceRevision)
             }
             form.save(entries)
         }
@@ -331,23 +352,67 @@ class MealEditor internal constructor(
 
     fun scan(date: String, meal: String? = null) {
         val account = state.ownerKey
+        if (!active(account)) return
+        // A scan shortcut can arrive while a previous lookup is still on screen.
+        if (retained.lookup != null) {
+            discardReview()
+            current?.dialog?.dismiss()
+            current = null
+        } else retained.cancelScan()
+        val request = BarcodeScan(account, date, suggestedMeal(meal, LocalTime.now().hour), capture.scanner())
+        retained.scan = request
+        awaitScan(request)
+    }
+
+    private fun awaitScan(request: BarcodeScan) {
         val source = current
-        capture.scan { barcode ->
-            if (active(account) && current === source && (source == null || source.dialog.isShowing)) {
-                lookup(date, suggestedMeal(meal, LocalTime.now().hour), barcode)
+        activity.lifecycleScope.launch {
+            val code = try {
+                request.result.await()
+            } catch (cancelled: CancellationException) {
+                // A rotating activity stops waiting, but only scanner cancellation ends the request.
+                if (isActive && retained.scan === request) retained.scan = null
+                throw cancelled
+            }
+            activity.lifecycle.withResumed {
+                if (retained.scan !== request) return@withResumed
+                retained.scan = null
+                if (!active(request.owner) || current !== source || source?.dialog?.isShowing == false) return@withResumed
+                showLookup(BarcodeLookup(request.owner, request.date, request.meal, code?.takeIf { it.isNotBlank() }))
             }
         }
     }
 
     internal fun lookup(date: String, meal: String, raw: String) {
-        val barcode = normalizedBarcode(raw)
-        val form = form(R.string.meal_editor_checking)
+        if (active(state.ownerKey)) showLookup(BarcodeLookup(state.ownerKey, date, meal, raw))
+    }
+
+    private fun showLookup(request: BarcodeLookup) {
+        val date = request.date
+        val meal = request.meal
+        val raw = request.raw
+        val form = if (raw == null) form(R.string.capture_scan_error, R.string.capture_lookup)
+            else form(R.string.meal_editor_checking)
+        retained.lookup = request
         val body = form.body
+        fun codeField() = body.mealField(R.string.capture_barcode, request.correction ?: raw.orEmpty()).apply {
+            editText!!.doAfterTextChanged { request.correction = it.toString() }
+        }
+        if (raw == null) {
+            val code = codeField()
+            code.editText!!.inputType = InputType.TYPE_CLASS_NUMBER
+            form.show {
+                if (!active(form.account)) return@show
+                if (code.content().isBlank()) form.dialog.dismiss() else lookup(date, meal, code.content())
+            }
+            return
+        }
+        val barcode = normalizedBarcode(raw)
         fun fallback(message: String?) {
             form.dialog.setTitle(text(R.string.meal_editor_check))
             body.removeAllViews()
             if (message != null) body.mealLabel(message)
-            val code = body.mealField(R.string.capture_barcode, raw)
+            val code = codeField()
             if (message == null) code.invalid(R.string.meal_editor_bad_code)
             body.mealAction(text(if (message == null) R.string.meal_editor_check else R.string.meal_editor_retry)) {
                 if (active(form.account)) lookup(date, meal, code.content())
@@ -367,19 +432,23 @@ class MealEditor internal constructor(
         form.show()
         form.pendingRead = activity.lifecycleScope.launch {
             val food = try {
-                store.lookup(barcode)
+                retained.lookup(store, request, barcode)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (form.dialog.isShowing && active(form.account)) fallback(failure(error))
+                activity.lifecycle.withResumed {
+                    if (form.dialog.isShowing && active(request.owner)) fallback(failure(error))
+                }
                 return@launch
             }
-            if (!form.dialog.isShowing || !active(form.account)) return@launch
-            when {
-                food == null -> review(date, meal, LabelDraft(barcode = barcode), noMatch = true)
-                food.id.isNotBlank() -> pick(date, food, meal)
-                else -> review(date, meal, LabelDraft(food.name, barcode, food.serving, food.kcal,
-                    food.protein, food.carbs, food.fat))
+            activity.lifecycle.withResumed {
+                if (!form.dialog.isShowing || !active(request.owner)) return@withResumed
+                when {
+                    food == null -> review(date, meal, LabelDraft(barcode = barcode), noMatch = true)
+                    food.id.isNotBlank() -> pick(date, food, meal)
+                    else -> review(date, meal, LabelDraft(food.name, barcode, food.serving, food.kcal,
+                        food.protein, food.carbs, food.fat))
+                }
             }
         }
     }
@@ -431,10 +500,10 @@ class MealEditor internal constructor(
         }
         read.setOnClickListener { photos() }
         fun TextInputLayout.required(): String? {
-            val label = content()
+            val label = content().replace(labelSpace, " ")
             return when {
                 label.isEmpty() -> invalid(R.string.meal_editor_required)
-                label.codePointCount(0, label.length) > 255 || label.any(Char::isISOControl) ->
+                label.codePointCount(0, label.length) > 255 || nonPrintable.containsMatchIn(label) ->
                     invalid(R.string.meal_editor_label_length)
                 else -> label
             }

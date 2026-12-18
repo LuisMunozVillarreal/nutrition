@@ -26,6 +26,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 fun showMeasurements(activity: AppCompatActivity, store: DiaryStore) {
@@ -60,7 +61,8 @@ class MeasurementsDialog : DialogFragment() {
         val context = requireContext()
         val store = source ?: diary(context)
         val owner = arguments?.getString("account")
-        if (owner.isNullOrEmpty() || store.state.value.ownerKey != owner) {
+        val initial = store.state.value
+        if (owner.isNullOrEmpty() || initial.ownerKey != owner) {
             return MaterialAlertDialogBuilder(context)
                 .setMessage("Reopen Measurements after signing in.")
                 .setPositiveButton(android.R.string.ok, null).create()
@@ -91,7 +93,7 @@ class MeasurementsDialog : DialogFragment() {
             })
         }
         // The API and local queue both provide newest first, including same-day readings.
-        val history = store.state.value.snapshot.measurements.take(14).asReversed()
+        val history = initial.snapshot.measurements.take(14).asReversed()
         if (history.isNotEmpty()) {
             fun trend(name: String, unit: String, color: Int, value: (Measure) -> Double?) {
                 val points = history.mapNotNull { m -> value(m)?.let { LocalDate.parse(m.date) to it } }
@@ -171,6 +173,15 @@ class MeasurementsDialog : DialogFragment() {
                 )
                 if (submission != null) save.performClick()
             }
+        }
+        // Keep observing while stopped: a background refresh can revoke diary access.
+        lifecycleScope.launch {
+            store.state.first { it.ownerKey != owner }
+            submission = null
+            weight.text?.clear()
+            bodyFat.text?.clear()
+            content.removeAllViews()
+            dismissAllowingStateLoss()
         }
         return dialog
     }

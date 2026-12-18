@@ -1,6 +1,7 @@
 package com.nutrition.healthsync.daily
 
 import com.nutrition.healthsync.network.HealthSyncJson
+import java.time.ZoneId
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
 import org.junit.Test
@@ -10,6 +11,37 @@ class DailyRepositoryQueueTest {
     private val entry = Entry(date = date, meal = "lunch", food = Food("44", "Oats"))
     private val original = DiaryQueue(Snapshot("42", days = listOf(Day(date))))
     private val json = HealthSyncJson.codec
+
+    @Test fun `receipt updates only copies of the edited revision including a restored draft`() {
+        val saved = entry.copy(id = "9", revision = "v1")
+        val server = Snapshot("42", days = listOf(Day(date, entries = listOf(saved))))
+        val copy = entry.copy(date = "2026-11-19", sourceId = "9", sourceRevision = "v1")
+        val sending = original.merge(server).save(saved.copy(quantity = 2.0)).begin()
+        val withCopy = sending.save(copy)
+        val draft = withCopy.state().snapshot.days.single { it.date == copy.date }.entries.single()
+        val editing = withCopy.changeWithUndo(draft, draft.copy(quantity = 3.0), "edit", 100)
+            .save(copy.copy(sourceId = "10")).save(copy.copy(sourceRevision = "stale"))
+        val accepted = editing.acknowledge(sending.pending.first(), Receipt("9", "v2"))
+        val restored = json.decodeFromString<DiaryQueue>(json.encodeToString(accepted))
+        assertEquals(copy.copy(sourceRevision = "v2", quantity = 3.0), restored.pending.first().entry)
+        assertEquals(copy.copy(sourceRevision = "v2"), restored.undo("edit", 101).pending.first().entry)
+        assertEquals(editing.pending.drop(2), restored.pending.drop(1))
+        assertEquals(editing.pending[1].requestId, restored.pending.first().requestId)
+    }
+
+    @Test fun `snapshot dates use the phone zone without mutating a queued observation or legacy date`() {
+        val instant = Measure("2026-06-30", 72.0, observedAt = "2026-06-30T23:30:00+00:00")
+        val legacy = Measure("2026-06-28", 71.0)
+        val queued = Measure("2026-07-02", 73.0, observedAt = "2026-07-02T00:30:00+01:00")
+        val queue = DiaryQueue(Snapshot("42", measurements = listOf(instant, legacy))).measure(queued)
+        fun dates(zone: String) = queue.state(ZoneId.of(zone)).snapshot.measurements.map { it.date }
+        assertEquals(listOf("2026-07-02", "2026-07-01", legacy.date), dates("Europe/London"))
+        assertEquals(listOf("2026-07-01", "2026-06-30", legacy.date), dates("UTC"))
+        assertEquals(queued, queue.pending.single().measurement)
+        val malformed = legacy.copy(observedAt = "unavailable")
+        val cached = DiaryQueue(Snapshot("42", measurements = listOf(malformed)))
+        assertEquals(malformed, cached.state().snapshot.measurements.single())
+    }
 
     @Test fun `reopening offline projects queued meals and measurements over a fresh snapshot`() {
         val measure = Measure(date, 71.0)

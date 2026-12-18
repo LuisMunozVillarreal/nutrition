@@ -1,6 +1,10 @@
 """admin config for servings module."""
 
+from typing import Any
+
+from django import forms
 from django.contrib import admin
+from django.db.models import QuerySet
 from django.http import HttpRequest
 
 from apps.libs.admin import round_field
@@ -9,10 +13,21 @@ from apps.plans.admin.day import IntakeInline
 from ..models import Serving
 
 
+class ServingForm(forms.ModelForm):
+    """Validate posted food IDs against the persisted serving's scope."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        field = self.fields.get("food")
+        if isinstance(field, forms.ModelChoiceField):
+            field.queryset = self.instance.parent_choices()
+
+
 @admin.register(Serving)
 class ServingAdmin(admin.ModelAdmin):
     """ServingAdmin class."""
 
+    form = ServingForm
     ordering = ("pk",)
 
     inlines = [
@@ -38,6 +53,17 @@ class ServingAdmin(admin.ModelAdmin):
         round_field("fat_g"),
         round_field("carbs_g"),
     ]
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet:
+        """Limit serving edits and autocomplete results to visible labels.
+
+        Args:
+            request: Admin request.
+
+        Returns:
+            Shared servings and the editor's own private servings.
+        """
+        return Serving.visible_to(request.user.pk).order_by("pk")
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         """Get whether it has add permission.
