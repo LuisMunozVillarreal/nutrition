@@ -1,0 +1,245 @@
+package com.nutrition.healthsync.daily
+
+import android.content.Context
+import com.nutrition.healthsync.auth.RenewalRejectedException
+import com.nutrition.healthsync.network.ApiException
+import com.nutrition.healthsync.network.HealthSyncApi
+import com.nutrition.healthsync.network.HealthSyncJson
+import com.nutrition.healthsync.storage.AccountConnection
+import com.nutrition.healthsync.storage.Pairing
+import com.nutrition.healthsync.storage.SecurePairingStore
+import com.nutrition.healthsync.sync.renewalFor
+import com.nutrition.healthsync.sync.sessionOperation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+
+private const val SIGN_IN = "Sign in again in Settings to allow diary access."
+private const val OFFLINE = "Could not reach Nutrition. Check your connection and retry."
+private const val STORAGE = "Could not access the diary on this device. Check free space and retry."
+
+internal class DiaryError(message: String, val retry: Boolean = false) : IllegalStateException(message)
+
+@Serializable
+private data class LookupResult(val food: Food?)
+
+internal class DailyRepository(
+    context: Context,
+    private val api: HealthSyncApi = HealthSyncApi(),
+    private val schedule: () -> Unit = { DiarySyncWorker.schedule(context) },
+    private val widget: () -> Unit = { DiaryWidget.update(context) },
+) : DiaryStore {
+    private val app = context.applicationContext
+    private val credentials by lazy { SecurePairingStore(app) }
+    private val disk by lazy { DiaryDisk(app) }
+    private val renewal by lazy { renewalFor(app, credentials, api) }
+    private val json = HealthSyncJson.codec
+    private val visible = MutableStateFlow(DiaryState())
+    override val state = visible.asStateFlow()
+    @Volatile private var owner: Pair<String, String>? = null
+
+    private fun publish(pairing: Pairing?, queue: DiaryQueue?) {
+        owner = if (pairing != null && queue != null) pairing.baseUrl to queue.base.account else null
+        visible.value = queue?.state() ?: DiaryState()
+        // A broken launcher must not turn a committed Save into a duplicate on retry.
+        runCatching { widget() }
+    }
+
+    /** Called under the session mutex when replacing the account, even if the
+     * new account is on the same server. Keep its predecessor's archive private. */
+    internal fun hide() = synchronized(DiaryDisk.LOCK) { publish(null, null) }
+
+    private inline fun <T> local(block: (DiaryCache, Pairing, DiaryQueue?) -> T): T = synchronized(DiaryDisk.LOCK) {
+        val pairing = credentials.load()
+        if (pairing == null || pairing.signInRequired || pairing.refreshToken.isNullOrBlank()) {
+            publish(null, null)
+            if (pairing == null && credentials.accountConnection() != AccountConnection.DISCONNECTED) {
+                throw DiaryError("Saved sign-in is temporarily unavailable. Retry after unlocking the phone.", retry = true)
+            }
+            throw DiaryError(SIGN_IN)
+        }
+        val cache = disk.read()
+        val active = cache.current(pairing)
+        if (active == null && owner != null) publish(null, null)
+        block(cache, pairing, active)
+    }
+
+    private fun commit(cache: DiaryCache, pairing: Pairing) {
+        disk.write(cache)
+        publish(pairing, cache.current(pairing))
+    }
+
+    private suspend fun <T> onDisk(block: suspend () -> T): T = withContext(Dispatchers.IO) {
+        try {
+            block()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: DiaryError) {
+            throw error
+        } catch (error: ApiException) {
+            if (error.statusCode == 401 || error.statusCode == 403 || error is RenewalRejectedException) {
+                throw DiaryError(SIGN_IN)
+            }
+            throw DiaryError(OFFLINE, retry = error.retryable)
+        } catch (_: kotlinx.serialization.SerializationException) {
+            throw DiaryError("Could not read the diary. Update Nutrition and retry.", retry = true)
+        } catch (_: Exception) {
+            throw DiaryError(STORAGE, retry = true)
+        }
+    }
+
+    /** Bind the edit to the screen's owner before dispatching. No network
+     * request holds the disk lock, so an upload cannot overwrite a later save. */
+    private suspend fun edit(change: DiaryQueue.() -> DiaryQueue) {
+        val expected = owner
+        onDisk {
+            local { cache, pairing, current ->
+                if (current == null || expected != (pairing.baseUrl to current.base.account)) {
+                    throw DiaryError("Open the diary online for this account first.")
+                }
+                val next = try {
+                    current.change()
+                } catch (error: IllegalStateException) {
+                    throw DiaryError(error.message ?: "Reopen the diary before editing.")
+                }
+                // Durably schedule first. The worker waits on this lock, so even a
+                // process death immediately after the file rename cannot strand work.
+                if (next.pending != current.pending && next.pending.isNotEmpty()) schedule()
+                commit(cache.update(next), pairing)
+            }
+        }
+    }
+
+    override suspend fun save(entries: List<Entry>) = edit {
+        entries.fold(this) { queue, entry -> queue.save(entry) }
+    }
+
+    override suspend fun delete(entry: Entry) = edit { delete(entry) }
+    override suspend fun measure(value: Measure) = edit { measure(value) }
+
+    override suspend fun favourite(food: Food) = edit {
+        check(food.id.isNotBlank() && base.foods.any { it.id == food.id }) { "Refresh Foods and try again." }
+        copy(favourites = if (food.id in favourites) favourites - food.id else favourites + food.id)
+    }
+
+    override suspend fun discardConflict(index: Int) {
+        val problems = state.value.problems
+        edit {
+            check(problems == state().problems) { "Check the latest conflicts before discarding." }
+            discard(index)
+        }
+    }
+
+    override suspend fun lookup(barcode: String): Food? = onDisk {
+        fun cached(): Food? = local { _, _, current ->
+            if (current == null) throw DiaryError(SIGN_IN)
+            current.base.foods.firstOrNull { it.barcode.isNotEmpty() && it.barcode == barcode }
+        }
+        cached() ?: sessionOperation {
+            cached() ?: json.decodeFromString<LookupResult>(post(json.encodeToString(
+                mapOf("action" to "lookup", "barcode" to barcode),
+            ))).food
+        }
+    }
+
+    override suspend fun disconnect() = onDisk {
+        sessionOperation {
+            synchronized(DiaryDisk.LOCK) {
+                publish(null, null)
+                disk.clear()
+            }
+            DiarySyncWorker.cancel(app)
+        }
+    }
+
+    override suspend fun refresh(date: String) = onDisk {
+        sessionOperation {
+            val bound = local { _, pairing, queue ->
+                publish(pairing, queue)
+                queue != null
+            }
+            if (!bound) snapshot(date)
+            val sent = replay()
+            if (bound || sent) snapshot(date)
+        }
+    }
+
+    private suspend fun snapshot(date: String) {
+        val response = post(json.encodeToString(mapOf("action" to "snapshot", "date" to date)))
+        val fresh = json.decodeFromString<Snapshot>(response)
+        if (fresh.account.isBlank() || fresh.days.none { it.date == date }) {
+            throw DiaryError("Nutrition returned an incomplete diary. Retry later.", retry = true)
+        }
+        local { cache, pairing, current ->
+            if (current != null && current.base.account != fresh.account) {
+                publish(null, null)
+                throw DiaryError(SIGN_IN)
+            }
+            val bound = cache.bind(pairing, fresh)
+            if (current == null && bound.accounts.first().queue.pending.isNotEmpty()) schedule()
+            commit(bound, pairing)
+        }
+    }
+
+    internal suspend fun syncPending() = onDisk {
+        sessionOperation {
+            val next = local { _, _, current -> current?.pending?.firstOrNull() }
+            if (next != null && replay()) snapshot(next.entry?.date ?: checkNotNull(next.measurement).date)
+        }
+    }
+
+    private fun complete(update: DiaryQueue.() -> DiaryQueue) = local { cache, pairing, current ->
+        val queue = current ?: throw DiaryError(SIGN_IN)
+        commit(cache.update(queue.update()), pairing)
+    }
+
+    private suspend fun replay(): Boolean {
+        var sent = false
+        while (true) {
+            val change = local { cache, pairing, current ->
+                val queue = current ?: throw DiaryError(SIGN_IN)
+                val next = queue.pending.firstOrNull() ?: return sent
+                check(next.account == queue.base.account && next.entry?.id?.startsWith("local:") != true)
+                val started = queue.begin()
+                if (started != queue) disk.write(cache.update(started))
+                next
+            }
+            sent = true
+            val receipt = try {
+                json.decodeFromString<Receipt>(post(json.encodeToString(change)))
+            } catch (error: ApiException) {
+                if (error is RenewalRejectedException || error.statusCode !in listOf(400, 409)) throw error
+                complete { reject(change, checkNotNull(error.statusCode)) }
+                continue
+            }
+            complete { acknowledge(change, receipt) }
+        }
+    }
+
+    /** Retry exactly once after a 401. A 403 is a diary consent failure, not
+     * grounds for revoking the user's independently authorized step uploads. */
+    private suspend fun post(payload: String): String {
+        try {
+            val active = renewal.active()
+            return try {
+                api.diary(active, payload)
+            } catch (error: ApiException) {
+                if (error.statusCode != 401) throw error
+                api.diary(renewal.active(force = true), payload)
+            }
+        } catch (error: ApiException) {
+            if (error.statusCode in listOf(401, 403) || error is RenewalRejectedException) {
+                synchronized(DiaryDisk.LOCK) {
+                    publish(null, null)
+                    val cache = disk.read()
+                    if (cache.grants.isNotEmpty()) disk.write(cache.copy(grants = emptySet()))
+                }
+            }
+            throw error
+        }
+    }
+}

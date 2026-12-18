@@ -6,6 +6,7 @@ import pytest
 import requests
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
+from django.core.cache import cache
 
 from apps.foods.models import (
     FoodProduct,
@@ -24,6 +25,7 @@ OFF_PRODUCT_PAGE = "https://world.openfoodfacts.org/product/3017620422003"
 @pytest.fixture(autouse=True)
 def _clear_off_persistence(db):
     """Start each test with an empty OFF cache and quota window."""
+    cache.clear()
     OpenFoodFactsCacheEntry.objects.all().delete()
     OpenFoodFactsRateLimit.objects.all().delete()
 

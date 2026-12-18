@@ -520,7 +520,9 @@ class PlanQuery:
         if user is None or not user.is_authenticated:
             return None
         try:
-            serving = Serving.objects.select_related("food").get(pk=id)
+            serving = (
+                Serving.visible_to(user.pk).select_related("food").get(pk=id)
+            )
         except Serving.DoesNotExist:
             return None
         return IntakeFoodType.from_model(serving)
@@ -845,7 +847,10 @@ class PlanMutation:
         }
 
         if food_id:
-            kwargs["food_id"] = int(food_id)
+            try:
+                kwargs["food"] = Serving.visible_to(user.pk).get(pk=food_id)
+            except Serving.DoesNotExist as exc:
+                raise ValueError("Serving not found") from exc
         else:
             kwargs["energy_kcal"] = validated_non_negative_decimal(
                 energy_kcal if energy_kcal is not None else 0,

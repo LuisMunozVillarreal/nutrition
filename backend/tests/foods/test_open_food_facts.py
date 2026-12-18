@@ -5,6 +5,7 @@ from decimal import Decimal, localcontext
 
 import pytest
 import requests
+from django.core.cache import cache
 from django.utils import timezone
 
 from apps.foods import open_food_facts
@@ -25,6 +26,7 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture(autouse=True)
 def _clear_off_persistence(db):
     """Start each test with an empty OFF cache and quota window."""
+    cache.clear()
     OpenFoodFactsCacheEntry.objects.all().delete()
     OpenFoodFactsRateLimit.objects.all().delete()
 

@@ -19,7 +19,7 @@ class BuildProfileTest {
         } else {
             "com.nutrition.healthsync"
         }
-        val expectedName = if (BuildConfig.IS_TESTING) "Nutrition Sync Test" else "Nutrition Sync"
+        val expectedName = if (BuildConfig.IS_TESTING) "Nutrition Test" else "Nutrition"
 
         assertEquals(expectedId, BuildConfig.APPLICATION_ID)
         assertEquals(expectedName, context.getString(R.string.app_name))

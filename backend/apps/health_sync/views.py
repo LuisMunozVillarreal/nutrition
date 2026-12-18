@@ -206,13 +206,15 @@ def _validation_error_response(exc: ValueError) -> JsonResponse:
     return JsonResponse({"error": "Invalid health-sync request"}, status=400)
 
 
-def _device_from_request(request: HttpRequest) -> HealthSyncDevice | None:
+def _device_from_request(
+    request: HttpRequest, *, touch: bool = True
+) -> HealthSyncDevice | None:
     """Authenticate a scoped companion bearer token."""
     header = request.META.get("HTTP_AUTHORIZATION", "")
     parts = header.split()
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return None
-    return HealthSyncDevice.authenticate(parts[1])
+    return HealthSyncDevice.authenticate(parts[1], touch=touch)
 
 
 @csrf_exempt

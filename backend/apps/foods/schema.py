@@ -803,7 +803,7 @@ class FoodMutation:
         )
         validated_serving_unit = _validated_unit(serving_unit, "servingUnit")
         try:
-            food = Food.objects.get(pk=food_id)
+            food = Food.objects.get(pk=food_id, personalfood__isnull=True)
         except Food.DoesNotExist as e:
             raise ValueError("Food not found") from e
         _validate_serving_unit_compatibility(
@@ -852,7 +852,9 @@ class FoodMutation:
         validated_serving_unit = _validated_unit(serving_unit, "servingUnit")
 
         try:
-            obj = Serving.objects.select_related("food").get(pk=id)
+            obj = Serving.objects.select_related("food").get(
+                pk=id, food__personalfood__isnull=True
+            )
         except Serving.DoesNotExist as e:
             raise ValueError("Serving not found") from e
 
@@ -884,7 +886,9 @@ class FoodMutation:
         _require_staff_user(info)
 
         try:
-            Serving.objects.get(pk=id).delete()
+            Serving.objects.get(
+                pk=id, food__personalfood__isnull=True
+            ).delete()
             return True
         except Serving.DoesNotExist as e:
             raise ValueError("Serving not found") from e
@@ -1102,6 +1106,15 @@ def _validated_ingredient_num_servings(num_servings: float) -> Decimal:
     )
 
 
+def _shared_ingredient(food_id: strawberry.ID) -> int:
+    """Never expose a private food as an ingredient in a public recipe."""
+    if not Serving.objects.filter(
+        pk=food_id, food__personalfood__isnull=True
+    ).exists():
+        raise ValueError("Serving not found")
+    return int(food_id)
+
+
 @strawberry.type
 class RecipeMutation:
     """Recipe mutations."""
@@ -1314,7 +1327,7 @@ class RecipeMutation:
 
         obj = RecipeIngredient(
             recipe_id=int(recipe_id),
-            food_id=int(food_id),
+            food_id=_shared_ingredient(food_id),
             num_servings=_validated_ingredient_num_servings(num_servings),
         )
         obj.save()
@@ -1354,7 +1367,7 @@ class RecipeMutation:
         except RecipeIngredient.DoesNotExist as e:
             raise ValueError("RecipeIngredient not found") from e
 
-        obj.food_id = int(food_id)
+        obj.food_id = _shared_ingredient(food_id)
         obj.num_servings = validated_num_servings
         obj.save()
         return RecipeIngredientType.from_model(obj)
@@ -1522,7 +1535,7 @@ class CupboardMutation:
             raise PermissionError("Authentication required")
 
         try:
-            food = Food.objects.get(pk=food_id)
+            food = Food.objects.get(pk=food_id, personalfood__isnull=True)
         except Food.DoesNotExist as e:
             raise ValueError("Food not found") from e
 

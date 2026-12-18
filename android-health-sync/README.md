@@ -1,4 +1,10 @@
-# Compañero Android de sincronización de salud
+# Nutrition para Android
+
+La aplicación abre **Today**. Usa **+** para registrar comidas, **Diary** para revisar otras fechas y **Foods** para buscar alimentos y recetas. En **Settings** puedes iniciar sesión, gestionar Health Connect y consultar el último envío. Si vienes de Nutrition Sync, vuelve a iniciar sesión una vez para autorizar el diario. Los permisos anteriores de sincronización no dan acceso al diario.
+
+El primer acceso requiere conexión. El diario conserva los datos descargados para usarlos sin red. Revisa los cambios pendientes antes de desconectar la cuenta, ya que al desconectarla se elimina la copia local. El widget muestra los totales guardados y permite registrar alimentos o escanear un código. La lectura de etiquetas se realiza en el dispositivo. Comprueba la ración y los nutrientes antes de guardar.
+
+## Health Connect
 
 Aplicación Android para leer desde Health Connect totales diarios reales de pasos y sesiones de ejercicio originadas por Garmin Connect, y enviarlos a un servidor configurado por el usuario. No genera ni incluye datos de ejemplo en tiempo de ejecución.
 
@@ -35,7 +41,7 @@ the encrypted production pairing and configuration.
 
 The sandbox APK is written to
 `app/build/outputs/apk/sandbox/debug/app-sandbox-debug.apk`. It installs beside
-the production profile as **Nutrition Sync Test** with the isolated
+the production profile as **Nutrition Test** with the isolated
 `com.nutrition.healthsync.testing` identity. Use it for preview or staging
 servers so production configuration and scheduled sync remain untouched.
 

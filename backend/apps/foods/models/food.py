@@ -100,3 +100,11 @@ class Food(NutritionDeletionMixin, Nutrients):
             )
 
         super().save(*args, **kwargs)
+
+
+class PersonalFood(Food):
+    """Keep a reviewed label private without granting shared catalogue writes."""
+
+    owner = models.ForeignKey("users.User", on_delete=models.CASCADE)
+    barcode = models.CharField(max_length=14, blank=True, db_index=True)
+    serving_label = models.CharField(max_length=255)

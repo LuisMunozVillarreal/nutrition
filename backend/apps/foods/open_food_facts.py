@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils import timezone
@@ -180,6 +181,8 @@ def equivalent_gtins(barcode: str) -> tuple[str, ...]:
 
 def fetch_open_food_facts_product(
     barcode: str,
+    *,
+    read_only: bool = False,
 ) -> OpenFoodFactsProduct | None:
     """Fetch and map an Open Food Facts product for a barcode.
 
@@ -190,6 +193,7 @@ def fetch_open_food_facts_product(
 
     Args:
         barcode: The scanned product barcode.
+        read_only: Avoid database writes for mobile draft lookups.
 
     Returns:
         OpenFoodFactsProduct | None: the mapped product draft, or None when
@@ -206,7 +210,38 @@ def fetch_open_food_facts_product(
     if cache_hit:
         return _map_product(cached_product, normalized_barcode)
 
-    _acquire_request_slot()
+    key = f"off:diary:{normalized_barcode}"
+    if read_only:
+        cached = cache.get(key)
+        if cached is not None:
+            return _map_product(cached, normalized_barcode)
+    else:
+        _acquire_request_slot()
+    # Both clients share a rolling quota. Each atomic cache reservation lives
+    # for a full window; production health-sync requires a shared cache.
+    for slot in range(OFF_RATE_LIMIT_MAX_REQUESTS):
+        if cache.add(
+            f"off:read:{slot}", 1, timeout=OFF_RATE_LIMIT_WINDOW_SECONDS
+        ):
+            break
+    else:
+        raise ValueError("Open Food Facts lookup is temporarily unavailable")
+    product = _request_product(normalized_barcode)
+    mapped = _map_product(product, normalized_barcode)
+    timeout = (
+        OFF_POSITIVE_CACHE_SECONDS if mapped else OFF_NEGATIVE_CACHE_SECONDS
+    )
+    if read_only:
+        cache.set(key, product if mapped else {}, timeout=timeout)
+    else:
+        _cache_product(
+            normalized_barcode, product if mapped else None, timeout
+        )
+    return mapped
+
+
+def _request_product(normalized_barcode: str) -> dict[str, Any] | None:
+    """Request one product from OFF after reserving a shared quota slot."""
     encoded_barcode = quote(normalized_barcode, safe="")
 
     try:
@@ -219,9 +254,6 @@ def fetch_open_food_facts_product(
         response.raise_for_status()
     except requests.exceptions.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 404:
-            _cache_product(
-                normalized_barcode, None, OFF_NEGATIVE_CACHE_SECONDS
-            )
             return None
         raise ValueError("Open Food Facts lookup failed") from exc
     except requests.exceptions.RequestException as exc:
@@ -235,26 +267,10 @@ def fetch_open_food_facts_product(
     if not isinstance(payload, dict):
         raise ValueError("Open Food Facts lookup failed")
 
-    if payload.get("status") != "success":
-        _cache_product(normalized_barcode, None, OFF_NEGATIVE_CACHE_SECONDS)
-        return None
-
     product = payload.get("product")
-    if not isinstance(product, dict):
-        _cache_product(normalized_barcode, None, OFF_NEGATIVE_CACHE_SECONDS)
+    if payload.get("status") != "success" or not isinstance(product, dict):
         return None
-
-    mapped_product = _map_product(product, normalized_barcode)
-    _cache_product(
-        normalized_barcode,
-        product if mapped_product is not None else None,
-        (
-            OFF_POSITIVE_CACHE_SECONDS
-            if mapped_product is not None
-            else OFF_NEGATIVE_CACHE_SECONDS
-        ),
-    )
-    return mapped_product
+    return product
 
 
 def _map_product(

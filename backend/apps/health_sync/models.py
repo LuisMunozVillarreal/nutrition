@@ -203,7 +203,9 @@ class HealthSyncDevice(BaseModel):
             return True
 
     @classmethod
-    def authenticate(cls, raw_token: str) -> "HealthSyncDevice | None":
+    def authenticate(
+        cls, raw_token: str, *, touch: bool = True
+    ) -> "HealthSyncDevice | None":
         """Resolve an active device credential using constant-time comparison."""
         if not raw_token.startswith(TOKEN_PREFIX):
             return None
@@ -221,8 +223,8 @@ class HealthSyncDevice(BaseModel):
             for device in devices:
                 if hmac.compare_digest(device.token_hash, candidate):
                     matched = device
-        if matched is None:
-            return None
+        if matched is None or not touch:
+            return matched
 
         device = matched
         current_hash = _token_digest(raw_token)
@@ -277,6 +279,7 @@ class HealthSyncAuthorization(BaseModel):
     """Bind a single-use browser authorization to its initiating app."""
 
     user = models.ForeignKey("users.User", on_delete=models.CASCADE)
+    diary_consent = models.BooleanField(default=False)
     code_hash = models.CharField(max_length=64, unique=True)
     challenge = models.CharField(max_length=43)
     redirect_uri = models.CharField(max_length=120)
@@ -292,10 +295,28 @@ class HealthSyncGrant(BaseModel):
     device = models.OneToOneField(
         HealthSyncDevice, on_delete=models.CASCADE, related_name="auth_grant"
     )
+    diary_consent = models.BooleanField(default=False)
     access_expires_at = models.DateTimeField()
     refresh_hash = models.CharField(max_length=64, unique=True)
     previous_refresh_hash = models.CharField(max_length=64, blank=True)
     issuer = models.CharField(max_length=255)
+
+
+class DiaryMutation(models.Model):
+    """Remember one successful response per account, not the health payload."""
+
+    user = models.ForeignKey("users.User", on_delete=models.CASCADE)
+    request_id = models.UUIDField()
+    digest = models.CharField(max_length=64)
+    object_id = models.PositiveBigIntegerField()
+    revision = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "request_id"), name="unique_diary_request"
+            )
+        ]
 
 
 class HealthSyncSpentRefresh(BaseModel):
