@@ -1,0 +1,20 @@
+<resources>
+    <style name="WeightSheetTheme" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/WeightSheet</item>
+        <item name="android:windowSoftInputMode">stateAlwaysVisible|adjustResize</item>
+    </style>
+    <style name="WeightSheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="backgroundTint">@color/dash_card</item>
+        <item name="paddingBottomSystemWindowInsets">false</item>
+    </style>
+    <string name="weight_sheet_close">Close</string>
+    <string name="weight_sheet_last">Last reading: %1$s kg · %2$s</string>
+    <string name="weight_sheet_yesterday">yesterday</string>
+    <string name="weight_sheet_save">Save weight</string>
+    <string name="weight_sheet_save_another">Save another reading</string>
+    <string name="weight_sheet_already">Already logged today: %1$s kg · %2$s</string>
+    <string name="weight_sheet_kg_label">Weight in kilograms</string>
+    <string name="weight_sheet_add_fat">+ Add body fat</string>
+    <string name="weight_sheet_fat_hint">Body fat (optional)</string>
+    <string name="weight_sheet_fat_label">Body fat percentage</string>
+</resources>

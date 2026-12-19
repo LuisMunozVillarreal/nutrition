@@ -1,6 +1,5 @@
 package com.nutrition.healthsync.daily
 
-import android.content.DialogInterface
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Looper
@@ -8,12 +7,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.descendants
-import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.chip.Chip
 import com.nutrition.healthsync.MainActivity
 import com.nutrition.healthsync.R
@@ -66,7 +63,11 @@ class DailyHomeActivityTest {
         override suspend fun save(entries: List<Entry>) = Unit
         override suspend fun delete(entry: Entry) = Unit
         val readings = mutableListOf<Measure>()
-        override suspend fun measure(value: Measure) { readings.add(value) }
+        override suspend fun measure(value: Measure) {
+            readings.add(value)
+            val current = state.value.snapshot
+            state.value = state.value.copy(snapshot = current.copy(measurements = listOf(value) + current.measurements))
+        }
         override suspend fun lookup(barcode: String): Food? = null
     }
 
@@ -77,7 +78,47 @@ class DailyHomeActivityTest {
         views().first { it.contentDescription == label || (it is TextView && it.text.toString() == label) }.performClick()
         idle()
     }
-    private fun Host.nav() = views().filterIsInstance<BottomNavigationView>().first()
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp")
+    fun `one fixed bar keeps both actions within reach after scrolling`() {
+        val controller = Robolectric.buildActivity(Host::class.java).setup()
+        try {
+            with(controller.get()) {
+                idle()
+                val bar = findViewById<ViewGroup>(R.id.daily_home_tabs)
+                val controls = bar.descendants.filterIsInstance<TextView>().filter { it.isShown && it.isClickable }.toList()
+                assertEquals(listOf("Today", "Diary", "Log meal", "Log weight", "Foods"), controls.map { it.text.toString() })
+                fun positions() = controls.map {
+                    val rect = Rect()
+                    assertTrue(it.getGlobalVisibleRect(rect))
+                    assertTrue(rect.width() >= dp(48) && rect.height() >= dp(48))
+                    assertEquals(it.height, rect.height())
+                    assertEquals(0, it.layout.getEllipsisCount(it.lineCount - 1))
+                    rect
+                }
+                val initial = positions()
+                assertTrue(initial.zipWithNext().all { (a, b) -> a.right <= b.left && a.centerY() == b.centerY() })
+                val scroll = findViewById<android.widget.ScrollView>(R.id.daily_home_scroll)
+                scroll.scrollTo(0, scroll.getChildAt(0).height)
+                idle()
+                assertTrue(scroll.scrollY > 0)
+                assertEquals(initial, positions())
+                tap("Log weight")
+                assertTrue(controls.first().isSelected)
+                ShadowDialog.getLatestDialog().dismiss()
+                idle()
+                tap("Settings")
+                assertTrue(labels().contains("Account and permissions"))
+                assertFalse(controls.any { it.isSelected })
+            }
+            controller.recreate()
+            idle()
+            assertTrue(controller.get().labels().contains("Account and permissions"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 
     @Test
     @Config(qualifiers = "w320dp-h568dp")
@@ -98,17 +139,21 @@ class DailyHomeActivityTest {
             assertEquals(button.height, visible.height())
             assertTrue(visible.height() >= host.dp(48))
             host.tap("Log weight")
-            val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+            val dialog = ShadowDialog.getLatestDialog()
             val weight = dialog.currentFocus as EditText
-            assertEquals("Weight (kg)", weight.hint.toString())
+            assertTrue(weight.text.isEmpty())
+            assertTrue(dialogLabels().any { it.contains("73") && it.contains("kg") })
             weight.setText("72.4")
-            dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            (dialog.window!!.decorView as ViewGroup).descendants.filterIsInstance<TextView>()
+                .single { it.text.toString() == "Save another reading" }.performClick()
             idle()
             val reading = store.readings.single()
             assertEquals(72.4, reading.weight, 0.0)
             assertNull(reading.bodyFat)
             assertEquals(store.today, reading.date)
             assertFalse(dialog.isShowing)
+            assertTrue(host.labels().contains("72.4 kg"))
+            assertTrue(host.findViewById<View>(R.id.daily_home_today).isSelected)
         } finally {
             controller.pause().stop().destroy()
         }
@@ -179,7 +224,7 @@ class DailyHomeActivityTest {
     @Test
     fun `foreground log rechecks Today before the date broadcast arrives`() {
         afterDateChange { today ->
-            nav().selectedItemId = R.id.daily_home_log
+            tap("Log meal")
             idle()
             assertTrue(dialogLabels().any { it.endsWith(today.mealDate()) })
         }
@@ -194,12 +239,43 @@ class DailyHomeActivityTest {
     }
 
     @Test
+    fun `Today groups macros and shows the latest weight even without activity`() {
+        val controller = Robolectric.buildActivity(Host::class.java).setup()
+        try {
+            with(controller.get()) {
+                val yesterday = LocalDate.now().minusDays(1).toString()
+                val original = store.state.value
+                store.state.value = original.copy(snapshot = original.snapshot.copy(
+                    days = listOf(store.day.copy(steps = null)),
+                    measurements = listOf(Measure(yesterday, 78.3)),
+                ))
+                idle()
+                assertTrue(labels().containsAll(listOf("78.3 kg", "Yesterday", "Weight")))
+                assertFalse(labels().contains("0"))
+                val macroTops = views().filterIsInstance<TextView>()
+                    .filter { it.text.toString() in listOf("Protein", "Carbs", "Fat") }
+                    .map { IntArray(2).also(it::getLocationOnScreen)[1] }.toList()
+                assertEquals(3, macroTops.size)
+                assertEquals(1, macroTops.distinct().size)
+                tap("Weight history, 78.3 kg, Yesterday")
+                assertTrue(dialogLabels().any { it.contains("78.3 kg") })
+                ShadowDialog.getLatestDialog().dismiss()
+                store.state.value = original.copy(snapshot = original.snapshot.copy(account = "other"))
+                idle()
+                assertFalse(labels().contains("78.3 kg"))
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun `today shows nutrition, distinguishes zero steps, and routes health warning`() {
         val activity = Robolectric.buildActivity(Host::class.java).setup().get()
         idle()
         with(activity) {
             assertEquals(store.today, store.requests.last())
-            assertTrue(labels().containsAll(listOf("1,880", "kcal remaining", "1 / 100 g", "0 steps", "Apple")))
+            assertTrue(labels().containsAll(listOf("1,880", "kcal left", "1 / 100 g", "Steps", "0", "Apple")))
             assertTrue(labels().containsAll(listOf("Breakfast", "Lunch", "Snack", "Dinner")))
             assertTrue(labels().contains("Review step access"))
             tap("Review Health Connect")
@@ -221,8 +297,8 @@ class DailyHomeActivityTest {
         idle()
         with(controller.get()) {
             assertEquals(yesterday, store.requests.last())
-            assertEquals(R.id.daily_home_diary, nav().selectedItemId)
-            nav().selectedItemId = R.id.daily_home_today
+            assertTrue(findViewById<View>(R.id.daily_home_diary).isSelected)
+            tap("Today")
             assertEquals(store.today, store.requests.last())
         }
     }
@@ -230,7 +306,7 @@ class DailyHomeActivityTest {
     @Test
     fun `foods combines live search and recipe filter and favourite changes`() {
         with(Robolectric.buildActivity(Host::class.java).setup().get()) {
-            nav().selectedItemId = R.id.daily_home_foods
+            tap("Foods")
             val search = views().filterIsInstance<EditText>().first()
             search.setText(" PIE ")
             assertFalse(labels().contains("Apple"))
@@ -246,7 +322,7 @@ class DailyHomeActivityTest {
     }
 
     private fun Host.searchRecipes() {
-        nav().selectedItemId = R.id.daily_home_foods
+        tap("Foods")
         views().filterIsInstance<EditText>().first().setText("pie")
         tap("Recipes")
     }
@@ -280,7 +356,7 @@ class DailyHomeActivityTest {
         val controller = Robolectric.buildActivity(Host::class.java).setup()
         with(controller.get()) {
             searchRecipes()
-            nav().selectedItemId = R.id.daily_home_settings
+            tap("Settings")
             controller.pause().stop()
             val original = store.state.value
             store.state.value = DiaryState()
@@ -288,7 +364,7 @@ class DailyHomeActivityTest {
             store.state.value = original
             controller.restart().start().resume()
             idle()
-            nav().selectedItemId = R.id.daily_home_foods
+            tap("Foods")
             assertFreshSearch()
         }
     }
@@ -315,7 +391,7 @@ class DailyHomeActivityTest {
     fun `copy is available even if the editor must fetch an older source day`() {
         with(Robolectric.buildActivity(Host::class.java).setup().get()) {
             assertTrue(views().any { it.contentDescription == "Copy breakfast" })
-            nav().selectedItemId = R.id.daily_home_diary
+            tap("Diary")
             assertTrue(views().any { it.contentDescription == "Copy dinner" })
             assertTrue(labels().contains("Protein 1 g · Carbs 29 g · Fat 0 g"))
         }
@@ -330,7 +406,7 @@ class DailyHomeActivityTest {
             idle()
             assertTrue(labels().any { it.contains("Goals are provisional until sync completes.") })
             assertTrue(labels().contains("kcal eaten"))
-            assertFalse(labels().contains("kcal remaining"))
+            assertFalse(labels().contains("kcal left"))
             assertFalse(labels().contains("No calorie goal"))
             store.offline = true
             tap("Sync now")
@@ -370,7 +446,7 @@ class DailyHomeActivityTest {
     fun `settings shortcut and repeated system insets keep the navigation usable`() {
         val intent = Intent().putExtra("open", "settings")
         val activity = Robolectric.buildActivity(Host::class.java, intent).setup().get()
-        assertEquals(R.id.daily_home_settings, activity.nav().selectedItemId)
+        assertTrue(activity.labels().contains("Account and permissions"))
         val root = activity.findViewById<View>(R.id.daily_home_root)
         val bars = WindowInsetsCompat.Builder()
             .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(4, 50, 4, 32)).build()
@@ -383,7 +459,7 @@ class DailyHomeActivityTest {
     fun `discard confirmation cannot target the same account number on a different server`() {
         with(Robolectric.buildActivity(Host::class.java).setup().get()) {
             store.state.value = store.state.value.copy(problems = listOf("Lunch was edited elsewhere"))
-            nav().selectedItemId = R.id.daily_home_settings
+            tap("Settings")
             tap("Discard local change")
             val dialog = ShadowDialog.getLatestDialog()
             assertTrue(dialog.isShowing)
@@ -402,7 +478,7 @@ class DailyHomeActivityTest {
         with(controller.get()) {
             val original = store.state.value.copy(problems = listOf("Lunch was edited elsewhere"))
             store.state.value = original
-            nav().selectedItemId = R.id.daily_home_settings
+            tap("Settings")
             tap("Discard local change")
             val dialog = ShadowDialog.getLatestDialog()
             store.state.value = original.copy(pending = 2)
@@ -426,7 +502,7 @@ class DailyHomeActivityTest {
         with(Robolectric.buildActivity(Host::class.java).setup().get()) {
             store.state.value = store.state.value.copy(pending = 2, problems = listOf("Lunch was edited elsewhere"))
             idle()
-            nav().selectedItemId = R.id.daily_home_settings
+            tap("Settings")
             assertTrue(labels().contains("Lunch was edited elsewhere"))
             tap("Discard local change")
             assertTrue(store.discarded.isEmpty())

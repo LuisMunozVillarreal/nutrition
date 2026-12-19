@@ -15,12 +15,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.children
 import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.nutrition.healthsync.MainActivity
 import com.nutrition.healthsync.R
@@ -39,7 +39,8 @@ open class DailyActivity : AppCompatActivity() {
     protected open val store: DiaryStore by lazy { diary(this) }
     protected open suspend fun checkHealth(): String? = healthWarning(this)
     private lateinit var editor: MealEditor
-    private lateinit var tabs: BottomNavigationView
+    private lateinit var tabs: LinearLayout
+    private val destinations = setOf(R.id.daily_home_today, R.id.daily_home_diary, R.id.daily_home_foods)
     private lateinit var scroll: ScrollView
     private lateinit var body: LinearLayout
     private lateinit var alerts: LinearLayout
@@ -79,21 +80,19 @@ open class DailyActivity : AppCompatActivity() {
             select(if (day == LocalDate.now()) R.id.daily_home_today else R.id.daily_home_diary, day)
         }
         findViewById<MaterialToolbar>(R.id.daily_home_toolbar).setOnMenuItemClickListener {
-            refresh(manual = true)
+            if (it.itemId == R.id.daily_home_settings) select(it.itemId) else refresh(manual = true)
             true
         }
-        tabs.setOnItemSelectedListener {
-            if (it.itemId == R.id.daily_home_log) {
-                withAccount { editor.open(logDate()) }
-                false
-            } else {
-                select(it.itemId)
-                true
-            }
+        destinations.forEach { id -> tabs.findViewById<View>(id).setOnClickListener { select(id) } }
+        tabs.findViewById<View>(R.id.daily_home_log).setOnClickListener {
+            withAccount { editor.open(logDate()) }
+        }
+        tabs.findViewById<View>(R.id.daily_home_log_weight).setOnClickListener {
+            withAccount { showMeasurements(this, store, focusWeight = true) }
         }
         if (savedInstanceState != null) {
             val savedTab = savedInstanceState.getInt("tab", tab)
-            if (savedTab != R.id.daily_home_log && tabs.menu.findItem(savedTab) != null) tab = savedTab
+            if (savedTab in destinations || savedTab == R.id.daily_home_settings) tab = savedTab
             date = LocalDate.ofEpochDay(savedInstanceState.getLong("day", date.toEpochDay()))
             followsToday = savedInstanceState.getBoolean("follows_today", tab == R.id.daily_home_today)
             foods = DailyHomeFoods(state.ownerKey, savedInstanceState)
@@ -243,7 +242,7 @@ open class DailyActivity : AppCompatActivity() {
         }
         date = if (followsToday) LocalDate.now() else day
         tab = destination
-        tabs.menu.findItem(tab).isChecked = true
+        tabs.children.forEach { it.isSelected = it.id == tab }
         returnHome.isEnabled = tab != R.id.daily_home_today
         WindowCompat.getInsetsController(window, scroll).hide(WindowInsetsCompat.Type.ime())
         render()
@@ -321,24 +320,16 @@ open class DailyActivity : AppCompatActivity() {
                 select(R.id.daily_home_diary, date.plusDays(1))
             }
         }
-        if (tab == R.id.daily_home_today) {
-            body.row().action(getString(R.string.daily_home_log_weight), expand = true, primary = true) {
-                showMeasurements(this, store, focusWeight = true)
-            }
-        }
         val day = state.snapshot.days.firstOrNull { it.date == date.toString() }
         if (day != null) {
             if (tab == R.id.daily_home_today) body.nutrition(day) else body.diarySummary(day)
-            if (tab == R.id.daily_home_today && (day.steps != null || day.exercise != null)) {
-                body.panel(R.drawable.dash_tile_mint).row().apply {
-                    day.steps?.let { caption(getString(R.string.daily_home_steps, it.display()), 15,
-                        R.color.dash_green, bold = true, expand = true) }
-                    day.exercise?.let { caption(getString(R.string.daily_home_exercise, it.display()), 15,
-                        R.color.dash_green, bold = true, expand = true) }
-                }
-            }
         } else {
             body.panel().caption(getString(R.string.daily_home_missing))
+        }
+        if (tab == R.id.daily_home_today) {
+            body.activitySummary(day, state.snapshot.measurements.firstOrNull(), date) {
+                showMeasurements(this, store)
+            }
         }
         body.row(12).apply {
             heading(getString(R.string.daily_home_meals), expand = true)
