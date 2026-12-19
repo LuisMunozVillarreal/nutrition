@@ -121,7 +121,7 @@ commands:
               CURRENT_WEBAPP_TAG="$CIRCLE_SHA1"
             fi
 
-            kubectl patch kustomization << parameters.kustomization_name >> -n flux-system --type='merge' -p='{"spec": {"images": [{"name": "luismunozvillarreal/nutrition-backend", "newTag": "'$CIRCLE_SHA1'"}, {"name": "luismunozvillarreal/nutrition-webapp", "newTag": "'$CURRENT_WEBAPP_TAG'"}]}}'
+            kubectl patch kustomization << parameters.kustomization_name >> -n flux-system --field-manager=flux-client-side-apply --type='merge' -p='{"spec": {"images": [{"name": "luismunozvillarreal/nutrition-backend", "newTag": "'$CIRCLE_SHA1'"}, {"name": "luismunozvillarreal/nutrition-webapp", "newTag": "'$CURRENT_WEBAPP_TAG'"}]}}'
       - wait-for-flux-reconciliation:
           kustomization_name: << parameters.kustomization_name >>
           target_namespace: << parameters.target_namespace >>
@@ -129,7 +129,7 @@ commands:
           name: Patch webapp image after backend
           command: |
             set -Eeuo pipefail
-            kubectl patch kustomization << parameters.kustomization_name >> -n flux-system --type='merge' -p='{"spec": {"images": [{"name": "luismunozvillarreal/nutrition-backend", "newTag": "'$CIRCLE_SHA1'"}, {"name": "luismunozvillarreal/nutrition-webapp", "newTag": "'$CIRCLE_SHA1'"}]}}'
+            kubectl patch kustomization << parameters.kustomization_name >> -n flux-system --field-manager=flux-client-side-apply --type='merge' -p='{"spec": {"images": [{"name": "luismunozvillarreal/nutrition-backend", "newTag": "'$CIRCLE_SHA1'"}, {"name": "luismunozvillarreal/nutrition-webapp", "newTag": "'$CIRCLE_SHA1'"}]}}'
       - wait-for-flux-reconciliation:
           kustomization_name: << parameters.kustomization_name >>
           target_namespace: << parameters.target_namespace >>
@@ -331,6 +331,12 @@ jobs:
           name: Run Helm chart contract tests
           working_directory: ~/project/backend
           command: make chart-contract-test
+      - kubernetes/install
+      - run:
+          name: Render standalone application GitOps contracts
+          command: |
+            python3 -m pip install PyYAML==6.0.3 click==8.3.1
+            python3 -m unittest discover -s platform/tests -v
 
   deploy-preview:
     working_directory: ~/project
@@ -338,14 +344,12 @@ jobs:
       - image: cimg/python:3.12
     steps:
       - checkout
-      - add_ssh_keys:
-          fingerprints:
-            - "SHA256:eUMnZKevcHtp4GT33VoOns8oPBGWlMP3oPHfhmlfW9k"
       - kubernetes/install
       - setup-kubeconfig
       - run:
           name: Generate Flux Preview
           command: |
+            python3 -m pip install click==8.3.1
             python3 .circleci/scripts/generate_flux_preview.py "$CIRCLE_BRANCH" "$CIRCLE_SHA1"
       - run:
           name: Clone Secrets to Preview Namespace
@@ -353,55 +357,37 @@ jobs:
             python3 .circleci/scripts/clone_preview_secrets.py "$CIRCLE_BRANCH"
       - run:
           name: Wait for Deployment Readiness
-          no_output_timeout: 1m
+          no_output_timeout: 2m
           command: |
+            set -euo pipefail
             SANITIZED_BRANCH=$(python3 .circleci/scripts/sanitise_branch.py "$CIRCLE_BRANCH")
             TARGET_NAMESPACE="nutrition-staging--${SANITIZED_BRANCH}"
             KUSTOMIZATION_NAME="nutrition-preview-${SANITIZED_BRANCH}"
             TIMEOUT_SECONDS=600
             CHECK_INTERVAL_SECONDS=10
             DEADLINE=$(( $(date +%s) + TIMEOUT_SECONDS ))
-            set -euo pipefail
 
-            log_deploy_diagnostics() {
-              local deployment="$1"
-
-              echo "Deployment diagnostics for ${deployment}:"
-              kubectl describe deployment "${deployment}" -n "${TARGET_NAMESPACE}" || true
-              kubectl get deployment "${deployment}" -n "${TARGET_NAMESPACE}" -o wide || true
-            }
-
-            log_kustomization_diagnostics() {
-              echo "Kustomization diagnostics:"
-              kubectl describe kustomization "${KUSTOMIZATION_NAME}" -n flux-system || true
-              kubectl get kustomization "${KUSTOMIZATION_NAME}" -n flux-system -o wide || true
-              kubectl get pods -n "${TARGET_NAMESPACE}" -o wide || true
-              kubectl describe pods -n "${TARGET_NAMESPACE}" || true
+            preview_is_current() {
+              python3 .circleci/scripts/check_preview.py "$KUSTOMIZATION_NAME" "$TARGET_NAMESPACE"
             }
 
             echo "Triggering reconciliation for ${KUSTOMIZATION_NAME}..."
             kubectl annotate kustomization "${KUSTOMIZATION_NAME}" -n flux-system \
-              reconcile.fluxcd.io/requestedAt="$(date +%s)" --overwrite
+              reconcile.fluxcd.io/requestedAt="$(date +%s)" --overwrite --request-timeout=20s
 
-            echo "Waiting for Flux Kustomization..."
+            echo "Waiting for Flux and the expected preview images..."
             while :; do
               remaining=$((DEADLINE - $(date +%s)))
               if [ "$remaining" -le 0 ]; then
-                echo "Timed out waiting for Flux Kustomization ${KUSTOMIZATION_NAME}."
-                log_kustomization_diagnostics
+                echo "Timed out waiting for the current preview."
                 exit 1
               fi
 
-              ready_status="$(kubectl get kustomization "${KUSTOMIZATION_NAME}" -n flux-system \
-                -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' || true)"
-              echo "Kustomization ready status: ${ready_status:-<unknown>}; remaining=${remaining}s"
-
-              if [ "$ready_status" = "True" ]; then
-                echo "Flux Kustomization is ready."
+              if preview_is_current; then
                 break
               fi
 
-              kubectl get deployment nutrition-backend nutrition-webapp -n "${TARGET_NAMESPACE}" -o wide || true
+              echo "Waiting for the current preview... remaining=${remaining}s"
               sleep "$CHECK_INTERVAL_SECONDS"
             done
 
@@ -411,11 +397,6 @@ jobs:
                 remaining=$((DEADLINE - $(date +%s)))
                 if [ "$remaining" -le 0 ]; then
                   echo "Timed out waiting for rollout of ${deployment} in ${TARGET_NAMESPACE}."
-                  log_kustomization_diagnostics
-                  log_deploy_diagnostics "${deployment}"
-                  kubectl get events -n "${TARGET_NAMESPACE}" \
-                    --field-selector involvedObject.name="${deployment}",involvedObject.kind=Deployment \
-                    --sort-by=.metadata.creationTimestamp | tail -n 25 || true
                   exit 1
                 fi
 
@@ -425,10 +406,13 @@ jobs:
                 fi
 
                 echo "Waiting for ${deployment} rollout... remaining=${remaining}s"
-                kubectl get pods -n "${TARGET_NAMESPACE}" -l "app.kubernetes.io/name=${deployment#nutrition-}" -o wide || true
                 sleep "$CHECK_INTERVAL_SECONDS"
               done
             done
+
+            # A newer pipeline may have superseded either rollout while waiting.
+            preview_is_current
+            (( $(date +%s) < DEADLINE ))
 
   deploy-staging:
     working_directory: ~/project
@@ -436,9 +420,6 @@ jobs:
       - image: cimg/python:3.12
     steps:
       - checkout
-      - add_ssh_keys:
-          fingerprints:
-            - "SHA256:eUMnZKevcHtp4GT33VoOns8oPBGWlMP3oPHfhmlfW9k"
       - kubernetes/install
       - setup-kubeconfig
       - rollout-compatible-images:
@@ -451,9 +432,6 @@ jobs:
       - image: cimg/python:3.12
     steps:
       - checkout
-      - add_ssh_keys:
-          fingerprints:
-            - "SHA256:eUMnZKevcHtp4GT33VoOns8oPBGWlMP3oPHfhmlfW9k"
       - kubernetes/install
       - setup-kubeconfig
       - rollout-compatible-images:
