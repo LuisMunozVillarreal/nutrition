@@ -1,12 +1,35 @@
 """Admin libraries."""
 
+from functools import wraps
 from typing import Any, Callable, Dict
 
 from django.contrib import admin
+from django.contrib.admin.actions import delete_selected
+from django.db import router, transaction
+from django.db.models import QuerySet
 from django.http import HttpRequest
+from django.template.response import TemplateResponse
 from django.utils.html import format_html
 
 from .utils import round_no_trailing_zeros
+
+
+@wraps(delete_selected)
+def atomic_delete_selected(
+    modeladmin: admin.ModelAdmin, request: HttpRequest, queryset: QuerySet
+) -> TemplateResponse | None:
+    """Roll back Django's deletion log if a locked cascade rejects the action.
+
+    Args:
+        modeladmin: Admin for the selected records.
+        request: Preview or confirmation request.
+        queryset: Records selected for deletion.
+
+    Returns:
+        The standard confirmation page or None after deletion.
+    """
+    with transaction.atomic(using=router.db_for_write(queryset.model)):
+        return delete_selected(modeladmin, request, queryset)
 
 
 def round_field(

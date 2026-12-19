@@ -3,6 +3,7 @@
 from datetime import timedelta
 
 import pytest
+from django.contrib import admin
 from django.contrib.admin.models import LogEntry
 from django.core.exceptions import ValidationError
 from django.urls import reverse
@@ -208,6 +209,7 @@ def test_admin_owned_stock(logged_in_admin_client, linked_intake, bulk):
     purchase = linked_intake.cupboard_item_consumption.item
     response = _confirm_delete(logged_in_admin_client, linked_intake, bulk)
     assert response.status_code == 302
+    assert LogEntry.objects.get(object_id=str(linked_intake.pk)).is_deletion()
     assert not Intake.objects.filter(pk=linked_intake.pk).exists()
     purchase.refresh_from_db()
     assert purchase.consumed_perc == 0
@@ -241,6 +243,32 @@ def test_admin_denies_after_permission_check(
     assert response.status_code == 403
     assert _snapshot() == before
     assert not LogEntry.objects.exists()
+
+
+@pytest.mark.parametrize("model", [Intake, Day, WeekPlan, Measurement])
+def test_bulk_denial_rolls_back_audit(
+    logged_in_admin_client, linked_intake, monkeypatch, model
+):
+    """Roll back the admin log if a stock mismatch emerges after preview."""
+    day = linked_intake.day
+    roots = (linked_intake, day, day.plan, day.plan.measurement)
+    root = next(obj for obj in roots if isinstance(obj, model))
+    model_admin = admin.site.get_model_admin(model)
+    delete = model_admin.delete_queryset
+
+    def lose_owner(request, queryset):
+        assert LogEntry.objects.filter(object_id=str(root.pk)).exists()
+        CupboardItem.objects.filter(consumptions__intake=linked_intake).update(
+            owner=None
+        )
+        delete(request, queryset)
+
+    monkeypatch.setattr(model_admin, "delete_queryset", lose_owner)
+    before = _snapshot()
+    response = _confirm_delete(logged_in_admin_client, root, True)
+    assert response.status_code == 403
+    assert not LogEntry.objects.exists()
+    assert _snapshot() == before
 
 
 @pytest.mark.parametrize("field", ["user", "plan"])

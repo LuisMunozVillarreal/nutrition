@@ -14,7 +14,7 @@ from apps.foods.models import CupboardItemConsumption, Serving
 from apps.foods.signals.handlers.cupboard import (
     CupboardItemConsumptionTooBigError,
 )
-from apps.libs.admin import round_field
+from apps.libs.admin import atomic_delete_selected, round_field
 
 from ..models import Day, Intake, IntakePicture
 from ..models.intake import IntakeCascadeDeletionMixin
@@ -93,6 +93,8 @@ class IntakeAccessMixin(BaseModelAdmin):
 @admin.register(Intake)
 class IntakeAdmin(IntakeAccessMixin, admin.ModelAdmin):
     """Intake admin class."""
+
+    actions = [atomic_delete_selected]
 
     # pylint: disable=duplicate-code
 
