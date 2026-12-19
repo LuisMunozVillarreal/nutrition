@@ -10,7 +10,11 @@ from apps.exercises.admin import (
     ExerciseInlineAdmin,
     ExerciseInlineBase,
 )
-from apps.libs.admin import progress_bar_field, round_field
+from apps.libs.admin import (
+    atomic_delete_selected,
+    progress_bar_field,
+    round_field,
+)
 
 from ..models import Day
 from .intake import IntakeInlineBase
@@ -49,6 +53,8 @@ class DayStepsInline(  # type: ignore[misc]
 @admin.register(Day)
 class DayAdmin(ExerciseInlineAdmin):
     """Day admin class."""
+
+    actions = [atomic_delete_selected]
 
     inlines = [
         IntakeInline,

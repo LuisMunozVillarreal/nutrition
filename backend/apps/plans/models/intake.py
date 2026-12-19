@@ -292,12 +292,22 @@ class IntakeManager(
 
 
 @contextmanager
-def calendar_deletion(targets: models.QuerySet, using: str) -> Iterator[None]:
+def calendar_deletion(
+    targets: models.QuerySet,
+    using: str,
+    *,
+    measurement_owner_id: int | None = None,
+) -> Iterator[None]:
     """Lock calendar roots and deactivate their imports before collection.
 
     Args:
         targets: Day, WeekPlan or Measurement roots in an outer transaction.
         using: Database alias for the entire deletion.
+        measurement_owner_id: Required owner for a user-requested measurement
+            deletion, including every week it would remove.
+
+    Raises:
+        Measurement.DoesNotExist: If the caller cannot delete the whole tree.
     """
     day_model = apps.get_model("plans", "Day")
     plan_model = apps.get_model("plans", "WeekPlan")
@@ -329,13 +339,23 @@ def calendar_deletion(targets: models.QuerySet, using: str) -> Iterator[None]:
     for owner_id in sorted(owner_ids):
         lock_plan_owner(using=using, user_id=owner_id)
     if targets.model is measurement_model:
-        list(targets.select_for_update(of=("self",)).order_by("pk"))
+        measurements = targets.select_for_update(of=("self",)).order_by("pk")
+        if measurement_owner_id is None:
+            list(measurements)
+        else:
+            measurements.get(user_id=measurement_owner_id)
     locks = lock_plan_aggregate_rows(
         using=using,
         plan_ids=plans.values_list("pk", flat=True),
         day_ids=days.values_list("pk", flat=True),
     )
     try:
+        # A transferred week can retain the original owner's measurement.
+        # Only the locked rows, not the provisional owner set, authorize it.
+        if measurement_owner_id is not None and any(
+            plan.user_id != measurement_owner_id for plan in locks.plans
+        ):
+            raise measurement_model.DoesNotExist
         intake_locks = lock_intake_deletion_rows(
             intake_model.objects.using(using).filter(
                 day_id__in=locks.days_by_pk
@@ -378,11 +398,17 @@ class IntakeCascadeManager(
 class IntakeCascadeDeletionMixin:
     """Prelock cascaded intakes for direct plan/day instance deletion."""
 
-    def delete(self, *args: Any, **kwargs: Any) -> tuple[int, dict[str, int]]:
+    def delete(
+        self,
+        *args: Any,
+        measurement_owner_id: int | None = None,
+        **kwargs: Any,
+    ) -> tuple[int, dict[str, int]]:
         """Delete this root under the same locks as its custom queryset.
 
         Args:
             args (Any): Positional arguments forwarded to Django deletion.
+            measurement_owner_id: Caller requesting a measurement cascade.
             kwargs (Any): Keyword arguments forwarded to Django deletion.
 
         Returns:
@@ -396,7 +422,9 @@ class IntakeCascadeDeletionMixin:
         manager = cast(Any, model).objects
         with transaction.atomic(using=using):
             targets = manager.using(using).filter(pk=instance.pk)
-            with calendar_deletion(targets, using):
+            with calendar_deletion(
+                targets, using, measurement_owner_id=measurement_owner_id
+            ):
                 return models.Model.delete(instance, *args, **kwargs)
 
 
