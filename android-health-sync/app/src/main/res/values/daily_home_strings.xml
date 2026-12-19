@@ -1,12 +1,10 @@
 <resources>
-    <style name="daily_home_indicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
-        <item name="android:color">@color/dash_soft</item>
-    </style>
+
     <color name="daily_home_accent">#91EED2</color>
     <color name="daily_home_track">#395DC2</color>
     <string name="daily_home_today">Today</string>
     <string name="daily_home_diary">Diary</string>
-    <string name="daily_home_log">Log</string>
+    <string name="daily_home_log">Log meal</string>
     <string name="daily_home_foods">Foods</string>
     <string name="daily_home_settings">Settings</string>
     <string name="daily_home_sync">Sync diary</string>
@@ -36,7 +34,7 @@
     <string name="daily_home_next">Next day</string>
     <string name="daily_home_pick_date">Choose date: %1$s</string>
     <string name="daily_home_missing">This day has not been downloaded.</string>
-    <string name="daily_home_remaining">kcal remaining</string>
+    <string name="daily_home_remaining">kcal left</string>
     <string name="daily_home_over">kcal over goal</string>
     <string name="daily_home_eaten">kcal eaten</string>
     <string name="daily_home_summary">%1$s eaten   /   %2$s kcal goal</string>
@@ -46,8 +44,13 @@
     <string name="daily_home_fat">Fat</string>
     <string name="daily_home_grams">%1$s g</string>
     <string name="daily_home_target">%1$s / %2$s g</string>
-    <string name="daily_home_steps">%1$s steps</string>
-    <string name="daily_home_exercise">%1$s active kcal</string>
+    <string name="daily_home_steps">Steps</string>
+    <string name="daily_home_exercise">Exercise</string>
+    <string name="daily_home_weight">Weight</string>
+    <string name="daily_home_kg">%1$s kg</string>
+    <string name="daily_home_weight_history">Weight history</string>
+    <string name="daily_home_yesterday">Yesterday</string>
+    <string name="daily_home_unknown">—</string>
     <string name="daily_home_meals">Meals</string>
     <string name="daily_home_add">Add</string>
     <string name="daily_home_add_to">Add to %1$s</string>

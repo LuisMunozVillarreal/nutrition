@@ -18,6 +18,10 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.nutrition.healthsync.R
 import java.text.NumberFormat
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -148,8 +152,14 @@ internal fun LinearLayout.nutrition(day: Day) {
         orientation = LinearLayout.VERTICAL
         setBackgroundResource(R.drawable.daily_home_orbit)
         setPadding(context.dp(20))
-        caption(context.getString(label), 16, android.R.color.white, bold = true)
-        caption(calories.display(), 40, android.R.color.white, bold = true).letterSpacing = -0.035f
+        row().apply {
+            gravity = Gravity.BOTTOM
+            if (resources.configuration.fontScale > 1.3f) orientation = LinearLayout.VERTICAL
+            caption(calories.display(), 38, android.R.color.white, bold = true).letterSpacing = -0.035f
+            caption(context.getString(label), 16, android.R.color.white, bold = true).apply {
+                if (resources.configuration.fontScale <= 1.3f) setPaddingRelative(context.dp(8), 0, 0, context.dp(5))
+            }
+        }
         if (goal != null) {
             meter(total.kcal, goal, R.color.daily_home_accent, R.color.daily_home_track)
             caption(context.getString(R.string.daily_home_summary, total.kcal.display(), goal.display()),
@@ -158,7 +168,8 @@ internal fun LinearLayout.nutrition(day: Day) {
             caption(context.getString(R.string.daily_home_no_goal), color = android.R.color.white)
         }
     }, MATCH_PARENT, WRAP_CONTENT)
-    panel().apply {
+    panel().row().apply {
+        gravity = Gravity.TOP
         macro(R.string.daily_home_protein, total.protein, day.proteinGoal, R.color.dash_blue)
         macro(R.string.daily_home_carbs, total.carbs, day.carbsGoal, R.color.dash_green)
         macro(R.string.daily_home_fat, total.fat, day.fatGoal, R.color.dash_warn)
@@ -169,9 +180,51 @@ private fun LinearLayout.macro(label: Int, amount: Double, target: Double?, colo
     val goal = target?.takeIf { it > 0 }
     val grams = if (goal == null) context.getString(R.string.daily_home_grams, amount.display(1))
         else context.getString(R.string.daily_home_target, amount.display(1), goal.display(1))
-    row(if (childCount == 0) 0 else 10).apply {
-        caption(context.getString(label), 15, color, bold = true, expand = true)
-        caption(grams, 15, R.color.dash_text)
+    column(expand = true).apply {
+        setPaddingRelative(0, 0, context.dp(6), 0)
+        caption(context.getString(label), 14, R.color.dash_text, bold = true)
+        caption(grams, 13, top = 3)
+        if (goal != null) meter(amount, goal, color, R.color.dash_border)
     }
-    if (goal != null) meter(amount, goal, color, R.color.dash_border)
+}
+
+private fun Context.readingDay(value: Measure, today: LocalDate): String = when (value.date) {
+    today.toString() -> {
+        val time = runCatching { OffsetDateTime.parse(value.observedAt).atZoneSameInstant(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("HH:mm", Locale.UK)) }.getOrNull()
+        listOfNotNull(getString(R.string.daily_home_today), time).joinToString(" ")
+    }
+    today.minusDays(1).toString() -> getString(R.string.daily_home_yesterday)
+    else -> runCatching { LocalDate.parse(value.date).format(DateTimeFormatter.ofPattern("d MMM", Locale.UK)) }
+        .getOrDefault(value.date)
+}
+
+internal fun LinearLayout.activitySummary(day: Day?, latest: Measure?, today: LocalDate, history: () -> Unit) {
+    val unknown = context.getString(R.string.daily_home_unknown)
+    panel().row().apply {
+        gravity = Gravity.TOP
+        column(expand = true).apply {
+            caption(context.getString(R.string.daily_home_steps))
+            caption(day?.steps?.display() ?: unknown, 17, R.color.dash_green, bold = true, top = 3)
+        }
+        column(expand = true).apply {
+            caption(context.getString(R.string.daily_home_exercise))
+            val exercise = day?.exercise?.let { context.getString(R.string.daily_home_calories, it.display()) }
+            caption(exercise ?: unknown, 17, R.color.dash_green, bold = true, top = 3)
+        }
+        column(expand = true).apply {
+            minimumHeight = context.dp(48)
+            isFocusable = true
+            setBackgroundResource(android.R.drawable.list_selector_background)
+            setOnClickListener { history() }
+            caption(context.getString(R.string.daily_home_weight), color = R.color.dash_blue)
+                .setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_right, 0)
+            val weight = latest?.let { context.getString(R.string.daily_home_kg, it.weight.display(2)) }
+            caption(weight ?: unknown, 17, R.color.dash_blue, bold = true, top = 3)
+            val whenMeasured = latest?.let { context.readingDay(it, today) }
+            if (whenMeasured != null) caption(whenMeasured, 12)
+            contentDescription = listOfNotNull(context.getString(R.string.daily_home_weight_history),
+                weight, whenMeasured).joinToString(", ")
+        }
+    }
 }

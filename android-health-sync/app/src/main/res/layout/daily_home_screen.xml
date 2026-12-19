@@ -34,11 +34,25 @@
         </LinearLayout>
     </ScrollView>
 
-    <com.google.android.material.bottomnavigation.BottomNavigationView
+    <LinearLayout
         android:id="@+id/daily_home_tabs" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:background="@color/dash_card"
-        android:saveEnabled="false" app:labelVisibilityMode="labeled"
-        app:itemHorizontalTranslationEnabled="false" app:itemIconTint="@color/daily_home_selection"
-        app:itemTextColor="@color/daily_home_selection" app:menu="@menu/daily_home_tabs"
-        app:itemActiveIndicatorStyle="@style/daily_home_indicator" />
+        android:gravity="center_vertical" android:paddingVertical="8dp"
+        android:paddingHorizontal="4dp" android:elevation="3dp">
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_today" style="@style/DailyTab"
+            android:text="@string/daily_home_today" app:icon="@drawable/daily_home_today" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_diary" style="@style/DailyTab"
+            android:text="@string/daily_home_diary" app:icon="@drawable/daily_home_diary" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_log" style="@style/DailyLogAction"
+            android:text="@string/daily_home_log" app:icon="@drawable/daily_home_log" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_log_weight" style="@style/DailyLogAction"
+            android:text="@string/daily_home_log_weight" app:icon="@drawable/daily_home_scale" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_foods" style="@style/DailyTab"
+            android:text="@string/daily_home_foods" app:icon="@drawable/daily_home_foods" />
+    </LinearLayout>
 </LinearLayout>
