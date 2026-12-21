@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import Any
 
+from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 from django.db.models.signals import (
     post_delete,
@@ -27,6 +28,10 @@ from apps.foods.models.units import (
 )
 from apps.libs.utils import round_no_trailing_zeros
 from apps.plans.models import Intake
+from apps.plans.models.intake import (
+    IntakeCascadeDeletionMixin,
+    PurchaseOwnershipError,
+)
 
 CONTEXTUAL_UNITS = {UNIT_CONTAINER, UNIT_SERVING, UNIT_UNIT}
 
@@ -279,6 +284,45 @@ def _intake_cupboard_item(instance: Intake, using: str) -> CupboardItem | None:
     )
 
 
+def _apply_logged_stock(
+    instance: Intake, created: bool, using: str, basis: tuple[int, Decimal]
+) -> None:
+    """Scale the original stock snapshot under the intake's cupboard locks."""
+    source_id, quantity = basis
+    link = (
+        CupboardItemConsumption.objects.using(using)
+        .filter(intake_id=source_id)
+        .first()
+    )
+    if (
+        link is not None
+        and _lock_cupboard_item(link, using).owner_id
+        != instance.day.plan.user_id
+    ):
+        raise ValidationError("Cupboard item not found")
+    if created:
+        item = _intake_cupboard_item(instance, using)
+        if item is None:
+            return
+        target = CupboardItemConsumption(
+            item=item, serving=instance.food, intake=instance
+        )
+    else:
+        # An edit must not consume a different purchase, even if the
+        # original stock was finished or no stock was linked at the time.
+        if link is None or quantity == instance.num_servings:
+            return
+        target = link
+    target.num_servings = instance.num_servings
+    # With no recorded snapshot, save() already derives the new amount once.
+    if link and link.consumed_amount is not None and link.consumed_unit:
+        target.consumed_amount = (
+            link.consumed_amount * instance.num_servings / quantity
+        )
+        target.consumed_unit = link.consumed_unit
+    target.save(using=using)
+
+
 @receiver(post_save, sender=Intake)
 def calculate_consumption_from_intakes(
     sender: Intake,  # pylint: disable=unused-argument
@@ -295,6 +339,11 @@ def calculate_consumption_from_intakes(
         kwargs (Any): keyword arguments.
     """
     using = kwargs["using"]
+
+    basis = getattr(instance, "_stock_basis", None)
+    if basis is not None:
+        _apply_logged_stock(instance, created, using, basis)
+        return
 
     # New without food -> no action
     if created and instance.food is None:
@@ -418,8 +467,27 @@ def lock_cupboard_item_before_deletion(
         instance (CupboardItemConsumption): instance that will be deleted.
         using (str): database alias used by the deletion.
         kwargs (Any): keyword arguments.
+
+    Raises:
+        PurchaseOwnershipError: If the intake links to another user's stock.
     """
     cupboard_item = _lock_cupboard_item(instance, using)
+    # Django supplies the root model instance or queryset, not the intake
+    # reached by a calendar cascade. Inventory and account deletes are not
+    # diary operations and must still be able to remove their own links.
+    origin = kwargs.get("origin")
+    root = (
+        origin.model if isinstance(origin, models.QuerySet) else type(origin)
+    )
+    if (
+        issubclass(root, (Intake, IntakeCascadeDeletionMixin))
+        and not Intake.objects.using(using)
+        .filter(
+            pk=instance.intake_id, day__plan__user_id=cupboard_item.owner_id
+        )
+        .exists()
+    ):
+        raise PurchaseOwnershipError("Cupboard item not found")
     _reconcile_manual_consumed_perc(cupboard_item)
 
 

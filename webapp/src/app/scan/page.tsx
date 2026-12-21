@@ -160,6 +160,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
   const router = useRouter()
   const { data: session } = useSession()
   const isStaff = session?.user?.isStaff === true
+  const foodSearchRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const lookupGenerationRef = useRef(0)
@@ -374,7 +375,9 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
   }, [intakeDayId, intakeDayDate, intakeDetails, navigate, productMode])
 
   const restart = () => {
+    if (leavingRef.current) return
     lookupGenerationRef.current += 1
+    setSearching(false)
     setLookup(null)
     setError(null)
     setManual(false)
@@ -400,6 +403,7 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
           <label className="form-label" htmlFor="food-search">Search foods</label>
           <input
             id="food-search"
+            ref={foodSearchRef}
             type="search"
             autoFocus
             className="form-input w-full"
@@ -410,7 +414,14 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
           {query && (
             <>
               <FoodResults query={query} onSelect={selectProduct} />
-              <button type="button" className="btn btn-secondary" onClick={() => setFoodSearch('')}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setFoodSearch('')
+                  foodSearchRef.current?.focus()
+                }}
+              >
                 Clear search and return to barcode
               </button>
             </>
@@ -598,6 +609,11 @@ function ScanPageContent({ intakeMode, productMode, intakeDayId, intakeDayDate, 
           >
             {searching ? 'Looking up...' : 'Look up'}
           </button>
+          {!lookup && (
+            <button type="button" onClick={restart} className="ml-4 text-slate-600 underline">
+              Use camera
+            </button>
+          )}
         </form>
       )}
 

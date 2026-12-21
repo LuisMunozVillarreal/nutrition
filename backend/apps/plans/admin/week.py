@@ -19,6 +19,7 @@ from apps.exercises.admin import (
     ExerciseInlineAdmin,
     ExerciseInlineBase,
 )
+from apps.libs.admin import atomic_delete_selected
 from apps.libs.utils import round_no_trailing_zeros
 from apps.measurements.models import Measurement
 
@@ -61,6 +62,8 @@ class DayInline(NestedTabularInline):
 @admin.register(WeekPlan)
 class WeekPlanAdmin(ExerciseInlineAdmin, NestedModelAdmin):
     """WeekPLan admin class."""
+
+    actions = [atomic_delete_selected]
 
     autocomplete_fields = [
         "user",

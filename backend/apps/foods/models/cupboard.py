@@ -5,9 +5,11 @@
 from decimal import Decimal
 from typing import Any
 
+from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 
 from ..deletion import NutritionDeletionManager, NutritionDeletionMixin
+from .food import Food
 from .product import FoodProduct
 from .recipe import Recipe
 from .units import UNIT_CHOICES, UNIT_CONTAINER, UNIT_SERVING
@@ -134,6 +136,7 @@ class CupboardItem(models.Model):
             kwargs (dict): keyword arguments.
 
         Raises:
+            ValidationError: if the purchase would reference a private label.
             ValueError: if the requested total is below linked consumption.
             RuntimeError: if nullable baseline reconciliation does not persist.
         """
@@ -141,6 +144,7 @@ class CupboardItem(models.Model):
             type(self), instance=self
         )
         with transaction.atomic(using=using):
+            food_id = self.food_id
             if self._state.adding:
                 if self.manual_consumed_perc is None or (
                     not self.manual_consumed_perc and self.consumed_perc
@@ -154,6 +158,10 @@ class CupboardItem(models.Model):
                     .select_related("food")
                     .get(pk=self.pk)
                 )
+                from apps.plans.models.intake import writes_relation
+
+                if not writes_relation(kwargs, "food"):
+                    food_id = previous.food_id
                 if previous.manual_consumed_perc is None:
                     from apps.foods.signals.handlers.cupboard import (
                         _reconcile_manual_consumed_perc,
@@ -188,6 +196,12 @@ class CupboardItem(models.Model):
                             kwargs["update_fields"]
                         ) | {"manual_consumed_perc"}
 
+            if (
+                not Food.objects.using(using)
+                .filter(pk=food_id, personalfood__isnull=True)
+                .exists()
+            ):
+                raise ValidationError({"food": "Food not found"})
             self.started = self.consumed_perc > 0
             self.finished = self.consumed_perc == 100
             super().save(*args, **kwargs)

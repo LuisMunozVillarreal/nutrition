@@ -3,7 +3,8 @@
 # pylint: disable=too-few-public-methods,too-many-lines
 
 import datetime
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from typing import cast
 
@@ -480,8 +481,9 @@ class PlanQuery:
         if user is None or not user.is_authenticated:
             return []
 
+        visible = Serving.visible_to(user.pk)
         ranked = list(
-            Intake.objects.filter(day__plan__user=user, food__isnull=False)
+            Intake.objects.filter(day__plan__user=user, food__in=visible)
             .values("food_id")
             .annotate(
                 use_count=models.Count("id"),
@@ -491,7 +493,7 @@ class PlanQuery:
         )
         servings = {
             serving.id: serving
-            for serving in Serving.objects.filter(
+            for serving in visible.filter(
                 id__in=[row["food_id"] for row in ranked]
             ).select_related("food")
         }
@@ -520,7 +522,9 @@ class PlanQuery:
         if user is None or not user.is_authenticated:
             return None
         try:
-            serving = Serving.objects.select_related("food").get(pk=id)
+            serving = (
+                Serving.visible_to(user.pk).select_related("food").get(pk=id)
+            )
         except Serving.DoesNotExist:
             return None
         return IntakeFoodType.from_model(serving)
@@ -595,6 +599,44 @@ class PlanQuery:
         except Intake.DoesNotExist:
             return None
         return IntakeType.from_model(obj)
+
+
+@contextmanager
+def _locked_intake(
+    intake_id: strawberry.ID, user_id: int
+) -> Iterator[tuple[Intake, str]]:
+    """Keep the caller's plan, day and intake locked through the mutation.
+
+    Args:
+        intake_id: Requested intake.
+        user_id: Authenticated account.
+
+    Yields:
+        The current intake and its write database alias.
+
+    Raises:
+        ValueError: If the intake is missing, moved or no longer owned.
+    """
+    using = router.db_for_write(Intake)
+    owned = Intake.objects.using(using).filter(
+        pk=intake_id, day__plan__user_id=user_id
+    )
+    try:
+        day_id = owned.values_list("day_id", flat=True).get()
+    except Intake.DoesNotExist as exc:
+        raise ValueError("Intake not found") from exc
+
+    with transaction.atomic(using=using):
+        locks = lock_plan_aggregate_rows(using=using, day_ids=(day_id,))
+        try:
+            # Reapply the owner filter and pin the day. Following a move here
+            # would require locking another plan after the intake.
+            obj = owned.select_for_update(of=("self",)).get(day_id=day_id)
+        except Intake.DoesNotExist as exc:
+            raise ValueError("Intake not found") from exc
+        finally:
+            locks.clear_markers()
+        yield obj, using
 
 
 @strawberry.type
@@ -845,7 +887,10 @@ class PlanMutation:
         }
 
         if food_id:
-            kwargs["food_id"] = int(food_id)
+            try:
+                kwargs["food"] = Serving.visible_to(user.pk).get(pk=food_id)
+            except Serving.DoesNotExist as exc:
+                raise ValueError("Serving not found") from exc
         else:
             kwargs["energy_kcal"] = validated_non_negative_decimal(
                 energy_kcal if energy_kcal is not None else 0,
@@ -872,7 +917,6 @@ class PlanMutation:
         return IntakeType.from_model(obj)
 
     @strawberry.mutation
-    @transaction.atomic
     def update_intake(
         self,
         info: Info,
@@ -907,45 +951,41 @@ class PlanMutation:
         if user is None or not user.is_authenticated:
             raise PermissionError("Authentication required")
 
-        try:
-            obj = Intake.objects.get(pk=id, day__plan__user=user)
-        except Intake.DoesNotExist as e:
-            raise ValueError("Intake not found") from e
-
-        validated_num_servings = validated_positive_decimal(
-            num_servings,
-            "numServings",
-            Intake._meta.get_field("num_servings"),
-        )
-        validated_nutrients = {}
-        if not obj.food_id:
-            for model_field, field_name, value in (
-                ("energy_kcal", "energyKcal", energy_kcal),
-                ("protein_g", "proteinG", protein_g),
-                ("fat_g", "fatG", fat_g),
-                ("carbs_g", "carbsG", carbs_g),
-            ):
-                if value is not None:
-                    validated_nutrients[model_field] = (
-                        validated_non_negative_decimal(
-                            value,
-                            field_name,
-                            cast(
-                                models.DecimalField,
-                                Intake._meta.get_field(model_field),
-                            ),
+        with _locked_intake(id, user.pk) as (obj, using):
+            validated_num_servings = validated_positive_decimal(
+                num_servings,
+                "numServings",
+                Intake._meta.get_field("num_servings"),
+            )
+            validated_nutrients = {}
+            if not obj.food_id:
+                for model_field, field_name, value in (
+                    ("energy_kcal", "energyKcal", energy_kcal),
+                    ("protein_g", "proteinG", protein_g),
+                    ("fat_g", "fatG", fat_g),
+                    ("carbs_g", "carbsG", carbs_g),
+                ):
+                    if value is not None:
+                        validated_nutrients[model_field] = (
+                            validated_non_negative_decimal(
+                                value,
+                                field_name,
+                                cast(
+                                    models.DecimalField,
+                                    Intake._meta.get_field(model_field),
+                                ),
+                            )
                         )
-                    )
 
-        obj.meal = Intake.validate_meal(meal)
-        obj.num_servings = validated_num_servings
+            obj.meal = Intake.validate_meal(meal)
+            obj.num_servings = validated_num_servings
 
-        # Food-backed nutrients are derived and cannot be directly modified.
-        for model_field, validated_value in validated_nutrients.items():
-            setattr(obj, model_field, validated_value)
+            # Food-backed nutrients come from the serving.
+            for model_field, validated_value in validated_nutrients.items():
+                setattr(obj, model_field, validated_value)
 
-        obj.save()
-        return IntakeType.from_model(obj)
+            obj.save(using=using)
+            return IntakeType.from_model(obj)
 
     @strawberry.mutation
     def delete_intake(self, info: Info, id: strawberry.ID) -> bool:
@@ -966,10 +1006,6 @@ class PlanMutation:
         if user is None or not user.is_authenticated:
             raise PermissionError("Authentication required")
 
-        try:
-            obj = Intake.objects.get(pk=id, day__plan__user=user)
-        except Intake.DoesNotExist as e:
-            raise ValueError("Intake not found") from e
-
-        obj.delete()
+        with _locked_intake(id, user.pk) as (obj, using):
+            obj.delete(using=using)
         return True

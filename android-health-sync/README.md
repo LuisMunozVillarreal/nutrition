@@ -1,4 +1,10 @@
-# Compañero Android de sincronización de salud
+# Nutrition para Android
+
+La aplicación abre **Today**. En la barra inferior, pulsa **Log weight** para registrar tu peso actual en kg o **Log meal** para añadir una comida. El porcentaje de grasa corporal es opcional. Toca **Weight** para consultar las últimas mediciones. Usa **Diary** para revisar otras fechas y **Foods** para buscar alimentos y recetas. En **Settings** (engranaje de la esquina superior derecha) puedes iniciar sesión, gestionar Health Connect y consultar el último envío. Si vienes de Nutrition Sync, vuelve a iniciar sesión una vez para autorizar el diario. Los permisos anteriores de sincronización no dan acceso al diario.
+
+El primer acceso requiere conexión. El diario conserva los datos descargados para usarlos sin red. Revisa los cambios pendientes antes de desconectar la cuenta, ya que al desconectarla se elimina la copia local. El widget muestra los totales guardados y permite registrar alimentos o escanear un código. La lectura de etiquetas se realiza en el dispositivo. Comprueba la ración y los nutrientes antes de guardar.
+
+## Health Connect
 
 Aplicación Android para leer desde Health Connect totales diarios reales de pasos y sesiones de ejercicio originadas por Garmin Connect, y enviarlos a un servidor configurado por el usuario. No genera ni incluye datos de ejemplo en tiempo de ejecución.
 
@@ -28,7 +34,7 @@ Después ejecuta:
 ./gradlew assembleProductionDebug assembleSandboxDebug
 ```
 
-The production-profile APK is written to
+The production-profile APK (**Nutrition**) is written to
 `app/build/outputs/apk/production/debug/app-production-debug.apk`. It keeps the
 existing `com.nutrition.healthsync` identity, so installing an update preserves
 the encrypted production pairing and configuration.
@@ -58,6 +64,12 @@ Para las actividades Garmin:
 La aplicación importa únicamente sesiones cuyo origen es el paquete oficial de Garmin Connect. Para cada sesión compatible obtiene el inicio, fin, calorías activas y distancia del mismo origen. Las sesiones sin calorías activas o cuyo tipo no se puede representar como `walk`, `run`, `cycle` o `gym` se omiten en vez de inventar valores.
 
 Si los pasos no aparecen, actualiza Samsung Health y Health Connect, vuelve a comprobar los permisos y espera a que Samsung Health publique sus datos en Health Connect. Esta app no accede directamente al SDK privado de Samsung Health: Samsung Health es la fuente y Health Connect es la capa interoperable.
+
+## Sync dashboard
+
+Use **Set up sync** or open the gear to sign in and choose Health Connect permissions. **Sync now** works with steps, Garmin activities, or both. Automatic sync also requires background access. The app follows the system light or dark theme.
+
+**Last upload** shows what Nutrition acknowledged. A later check that sends nothing leaves this receipt intact. Open **View upload details** for the dated timeline. The skipped filter isolates step days with a reported reason or an unknown outcome. Garmin reports a skipped count, not which sessions were skipped. A partial upload shows how many activities were acknowledged before the interruption.
 
 ## Browser sign-in
 

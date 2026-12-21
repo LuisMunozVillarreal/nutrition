@@ -12,6 +12,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
+import androidx.core.view.isVisible
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.health.connect.client.HealthConnectClient
@@ -24,6 +25,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.textfield.TextInputLayout
 import com.nutrition.healthsync.health.HealthConnectDataSource
 import com.nutrition.healthsync.health.HealthReadPermissions
 import com.nutrition.healthsync.network.ApiException
@@ -136,12 +138,7 @@ class SettingsActivity : ComponentActivity() {
             val available = health.availability() == HealthConnectClient.SDK_AVAILABLE
             val permissions = if (available) health.grantedPermissions() else emptySet()
             val supportsBackground = available && health.supportsBackgroundRead()
-            val hasSteps = permissions.containsAll(HealthConnectDataSource.REQUIRED_READ_PERMISSIONS)
-            val hasBackground = HealthConnectDataSource.READ_IN_BACKGROUND in permissions
-
-            stepsPermissionButton.isEnabled = !busy && available && !hasSteps
-            backgroundPermissionButton.isEnabled = !busy && supportsBackground && !hasBackground
-            backgroundPermissionButton.visibility = if (supportsBackground) View.VISIBLE else View.GONE
+            renderPermissions(available, supportsBackground, permissions)
             pairButton.isEnabled = !busy
             updateAccountActions()
             healthSettingsButton.isEnabled = !busy
@@ -150,9 +147,38 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
+    internal fun renderPermissions(available: Boolean, supportsBackground: Boolean, permissions: Set<String>) {
+        val steps = HealthReadPermissions.canReadSteps(permissions)
+        val activities = HealthReadPermissions.canReadActivities(permissions)
+        val background = HealthConnectDataSource.READ_IN_BACKGROUND in permissions
+        fun status(id: Int, supported: Boolean, granted: Boolean) {
+            findViewById<TextView>(id).apply {
+                setText(when {
+                    !supported -> R.string.account_unavailable
+                    granted -> R.string.settings_allowed
+                    else -> R.string.settings_denied
+                })
+                setTextColor(getColor(if (supported && granted) R.color.dash_green else R.color.dash_muted))
+            }
+        }
+        status(R.id.settings_steps_status, available, steps)
+        status(R.id.settings_activities_status, available, activities)
+        status(R.id.settings_auto_status, supportsBackground, background)
+        stepsPermissionButton.visibility = if (available && !(steps && activities)) View.VISIBLE else View.GONE
+        backgroundPermissionButton.visibility = if (supportsBackground && !background) View.VISIBLE else View.GONE
+        updatePermissionActions()
+    }
+
+    private fun updatePermissionActions() {
+        stepsPermissionButton.isEnabled = !busy && stepsPermissionButton.isVisible
+        backgroundPermissionButton.isEnabled = !busy && backgroundPermissionButton.isVisible
+    }
+
     private fun renderAccountConnection(connection: AccountConnection) {
         accountConnection = connection
         val paired = connection == AccountConnection.CONNECTED
+        findViewById<TextInputLayout>(R.id.layout_endpoint).helperText =
+            if (paired) null else getString(R.string.endpoint_helper)
         findViewById<TextView>(R.id.text_account_status).apply {
             setText(when (connection) {
                 AccountConnection.CONNECTED -> R.string.account_connected
@@ -166,7 +192,7 @@ class SettingsActivity : ComponentActivity() {
                 AccountConnection.UNAVAILABLE -> R.string.account_unavailable_description
                 AccountConnection.SIGN_IN_REQUIRED -> R.string.account_sign_in_required_description
             })
-            setTextColor(getColor(if (paired) R.color.account_connected else R.color.on_surface_variant))
+            setTextColor(getColor(if (paired) R.color.dash_green else R.color.dash_muted))
         }
         updateAccountActions()
     }
@@ -227,7 +253,6 @@ class SettingsActivity : ComponentActivity() {
                     setBusy(true)
                     try {
                         coordinator.disconnect()
-                        PeriodicSyncScheduler.cancel(this@SettingsActivity)
                         refreshState(getString(R.string.message_unpaired))
                     } catch (_: Exception) {
                         showMessage("Could not disconnect on the server. Retry when online, or revoke this phone in Nutrition Devices.")
@@ -276,8 +301,7 @@ class SettingsActivity : ComponentActivity() {
         busy = value
         progress.visibility = if (value) View.VISIBLE else View.GONE
         pairButton.isEnabled = !value
-        stepsPermissionButton.isEnabled = !value
-        backgroundPermissionButton.isEnabled = !value
+        updatePermissionActions()
         healthSettingsButton.isEnabled = !value
         updateAccountActions()
     }

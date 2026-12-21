@@ -7,7 +7,13 @@ from django.db import models, router, transaction
 
 from apps.libs.basemodel import BaseModel
 
-from .intake import IntakeCascadeDeletionMixin, IntakeCascadeManager
+from .intake import (
+    Intake,
+    IntakeCascadeDeletionMixin,
+    IntakeCascadeManager,
+    validate_intake_owner,
+    writes_relation,
+)
 
 
 class WeekPlan(IntakeCascadeDeletionMixin, BaseModel):
@@ -176,6 +182,45 @@ class WeekPlan(IntakeCascadeDeletionMixin, BaseModel):
 
         return diff
 
+    def _validate_owner(self, using: str) -> None:
+        """Check every day, including entries hidden from the editor."""
+        validate_intake_owner(
+            Intake.objects.using(using).filter(day__plan_id=self.pk),
+            self.user_id,
+            "user",
+        )
+
+    def clean(self) -> None:
+        """Report incompatible transfers on the admin's user field."""
+        super().clean()
+        if self.pk is not None:
+            self._validate_owner(
+                router.db_for_write(type(self), instance=self)
+            )
+
+    def _guard_owner(self, using: str, kwargs: dict[str, Any]) -> None:
+        """Lock owner changes without relocking plans during day rollups."""
+        rows = type(self).objects.using(using).filter(pk=self.pk)
+        if (
+            kwargs.get("update_fields") is None
+            and rows.values_list("user_id", flat=True).first() == self.user_id
+        ):
+            # The read is provisional. Omit the unchanged FK from the UPDATE
+            # so a concurrent transfer cannot turn a rollup into a transfer.
+            deferred = self.get_deferred_fields()
+            kwargs["update_fields"] = [
+                field.name
+                for field in self._meta.concrete_fields
+                if not field.primary_key
+                and field.name != "user"
+                and field.attname not in deferred
+            ]
+            return
+        # Every intake writer and day move locks this plan first.
+        previous = rows.select_for_update(of=("self",)).first()
+        if previous is not None and previous.user_id != self.user_id:
+            self._validate_owner(using)
+
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Save instance into the db.
 
@@ -187,6 +232,8 @@ class WeekPlan(IntakeCascadeDeletionMixin, BaseModel):
             type(self), instance=self
         )
         with transaction.atomic(using=using):
+            if self.pk is not None and writes_relation(kwargs, "user"):
+                self._guard_owner(using, kwargs)
             self.completed = (
                 bool(self.id)
                 and not self.days.using(using).filter(completed=False).exists()

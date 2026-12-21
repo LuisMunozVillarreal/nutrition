@@ -26,11 +26,12 @@ def test_spent_history_migration_preserves_populated_grants(
         old_grants = historical.get_model("health_sync", "HealthSyncGrant")
         before = old_grants.objects.values().get(pk=grant.pk)
         executor.migrate([NEW_TARGET])
-        assert HealthSyncGrant.objects.values().get(pk=grant.pk) == before
+        assert old_grants.objects.values().get(pk=grant.pk) == before
         assert not HealthSyncSpentRefresh.objects.exists()
         executor = MigrationExecutor(connection)
         executor.migrate(executor.loader.graph.leaf_nodes())
 
+        assert not HealthSyncGrant.objects.get(pk=grant.pk).diary_consent
         response = rotate(client, tokens["refresh_token"], "b" * 43)
         assert response.status_code == 200
         fingerprint = _spent_digest(tokens["refresh_token"])
@@ -91,6 +92,8 @@ def test_claim_migration_preserves_ambiguous_history_without_logout(
             for model in (grants, spent, devices)
         ] == before
         assert not HealthSyncRefreshClaim.objects.exists()
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
         assert not HealthSyncDevice.objects.filter(
             revoked_at__isnull=False
         ).exists()

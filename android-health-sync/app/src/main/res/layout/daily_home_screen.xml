@@ -1,0 +1,58 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/daily_home_root" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical"
+    android:background="@color/dash_bg" android:focusableInTouchMode="true">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/daily_home_toolbar" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:minHeight="56dp"
+        android:paddingStart="@dimen/card_gutter" android:paddingEnd="8dp"
+        app:contentInsetStart="0dp" app:contentInsetEnd="0dp"
+        app:logo="@drawable/ic_brand" app:title="@string/app_name"
+        app:titleMarginStart="10dp" app:titleTextColor="@color/dash_text"
+        app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge"
+        app:menu="@menu/daily_home_toolbar" />
+
+    <com.google.android.material.progressindicator.LinearProgressIndicator
+        android:id="@+id/daily_home_progress" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:visibility="invisible"
+        android:indeterminate="true" app:indicatorColor="@color/dash_green"
+        app:trackColor="@color/dash_mint" android:contentDescription="@string/daily_home_syncing" />
+
+    <ScrollView android:id="@+id/daily_home_scroll" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true"
+        android:scrollbarStyle="outsideOverlay" android:paddingHorizontal="@dimen/card_gutter"
+        android:paddingBottom="24dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <LinearLayout android:id="@+id/daily_home_alerts" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:accessibilityLiveRegion="polite" />
+            <LinearLayout android:id="@+id/daily_home_body" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:id="@+id/daily_home_tabs" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:background="@color/dash_card"
+        android:gravity="center_vertical" android:paddingVertical="8dp"
+        android:paddingHorizontal="4dp" android:elevation="3dp">
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_today" style="@style/DailyTab"
+            android:text="@string/daily_home_today" app:icon="@drawable/daily_home_today" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_diary" style="@style/DailyTab"
+            android:text="@string/daily_home_diary" app:icon="@drawable/daily_home_diary" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_log" style="@style/DailyLogAction"
+            android:text="@string/daily_home_log" app:icon="@drawable/daily_home_log" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_log_weight" style="@style/DailyLogAction"
+            android:text="@string/daily_home_log_weight" app:icon="@drawable/daily_home_scale" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/daily_home_foods" style="@style/DailyTab"
+            android:text="@string/daily_home_foods" app:icon="@drawable/daily_home_foods" />
+    </LinearLayout>
+</LinearLayout>

@@ -2,7 +2,11 @@
 
 from django.contrib import admin
 
-from apps.libs.admin import LoggedUserAsDefaultMixin, round_field
+from apps.libs.admin import (
+    LoggedUserAsDefaultMixin,
+    atomic_delete_selected,
+    round_field,
+)
 
 from .models import Measurement
 
@@ -10,6 +14,8 @@ from .models import Measurement
 @admin.register(Measurement)
 class MeasurementAdmin(LoggedUserAsDefaultMixin, admin.ModelAdmin):
     """MeasurementAdmin class."""
+
+    actions = [atomic_delete_selected]
 
     list_display = [
         "id",

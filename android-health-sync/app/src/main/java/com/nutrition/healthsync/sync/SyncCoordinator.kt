@@ -1,11 +1,17 @@
 package com.nutrition.healthsync.sync
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.nutrition.healthsync.BuildConfig
+import com.nutrition.healthsync.daily.DiaryDisk
+import com.nutrition.healthsync.daily.DiarySyncWorker
+import com.nutrition.healthsync.daily.DailyRepository
+import com.nutrition.healthsync.daily.diary
 import com.nutrition.healthsync.auth.BrowserSignIn
 import com.nutrition.healthsync.auth.TokenRenewal
 import com.nutrition.healthsync.auth.RenewalRejectedException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,7 +31,10 @@ import com.nutrition.healthsync.storage.SyncReceipt
 import com.nutrition.healthsync.storage.SyncReceiptRecord
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 
 internal fun buildSyncReceipt(
     sent: List<StepUploadRecord>,
@@ -63,6 +72,21 @@ internal fun buildSyncReceipt(
     )
 }
 
+private val SESSION_MUTEX = Mutex()
+
+/** Diary and Health Connect must never rotate the same grant concurrently. */
+internal suspend fun <T> sessionOperation(block: suspend () -> T): T =
+    SESSION_MUTEX.withLock { withContext(Dispatchers.IO) { block() } }
+
+internal fun renewalFor(context: Context, store: SecurePairingStore, api: HealthSyncApi) = TokenRenewal(
+    store::load, store::save, { pairing, replacement ->
+        // Failing to extend the offline binding only requires a fresh snapshot.
+        // A damaged diary must not prevent Health Connect sync or revocation.
+        runCatching { DiaryDisk.rotating(context, pairing, replacement) }
+        api.refresh(pairing, replacement)
+    },
+) { Instant.now().epochSecond }
+
 class SyncCoordinator(context: Context) {
     private val applicationContext = context.applicationContext
     private val pairingStore = SecurePairingStore(applicationContext)
@@ -71,10 +95,7 @@ class SyncCoordinator(context: Context) {
     private val pairingGuard = PairingOperationGuard()
     private val statusStore = applicationContext.getSharedPreferences(STATUS_PREFERENCES, Context.MODE_PRIVATE)
 
-    private suspend fun <T> sessionOperation(block: suspend () -> T): T =
-        SESSION_MUTEX.withLock { withContext(Dispatchers.IO) { block() } }
-
-    private fun renewal() = TokenRenewal(pairingStore::load, pairingStore::save, api::refresh) { Instant.now().epochSecond }
+    private fun renewal() = renewalFor(applicationContext, pairingStore, api)
 
     suspend fun beginSignIn(origin: String, name: String): String = sessionOperation {
         val pending = BrowserSignIn.start(origin, name, BuildConfig.APPLICATION_ID, Instant.now().epochSecond)
@@ -94,20 +115,34 @@ class SyncCoordinator(context: Context) {
             pending.baseUrl, tokens.accessToken, refreshToken = tokens.refreshToken,
             accessExpiresAt = Instant.now().epochSecond + tokens.expiresIn,
         ))
+        (diary(applicationContext) as? DailyRepository)?.hide()
+        statusStore.edit { clear() }
         pairingStore.savePending(null)
         true
     }
 
     suspend fun disconnect() = sessionOperation {
-        val pairing = pairingStore.loadForDisconnect()
-        if (pairing?.refreshToken != null) {
-            // Finish an ambiguous rotation first so revocation uses the current credential.
-            val active = if (pairing.pendingRefreshToken != null && !pairing.signInRequired) renewal().active() else pairing
-            // An unrecognized credential does not prove that its grant family
-            // was revoked. Keep local recovery state unless revocation succeeds.
-            api.revoke(active)
+        val pairing = DailyRepository(applicationContext, api).prepareDisconnect()
+        // Settings can be destroyed while revocation is in flight. No new
+        // session may start until local cleanup for that same grant finishes.
+        withContext(NonCancellable) {
+            // The archive is already blocked. Hide it even if revocation fails.
+            (diary(applicationContext) as? DailyRepository)?.hide()
+            if (pairing?.refreshToken != null) {
+                // Finish an ambiguous rotation first so revocation uses the current credential.
+                val active = if (pairing.pendingRefreshToken != null && !pairing.signInRequired) renewal().active() else pairing
+                // Keep local recovery state unless revocation succeeds.
+                api.revoke(active)
+            }
+            // Exclude offline edits as well as sync. A failed wipe leaves the
+            // credential in place for retry, never an unidentifiable archive.
+            synchronized(DiaryDisk.LOCK) {
+                DiaryDisk(applicationContext).forget(pairing)
+                clearPairing()
+            }
+            DiarySyncWorker.cancel(applicationContext)
+            PeriodicSyncScheduler.cancel(applicationContext)
         }
-        clearPairing()
     }
 
     suspend fun pair(baseUrlInput: String, code: String, deviceName: String): Pairing = sessionOperation {
@@ -121,7 +156,10 @@ class SyncCoordinator(context: Context) {
         if (!pairingGuard.isCurrent(operation)) {
             throw SyncException("Pairing was cancelled before it completed")
         }
-        Pairing(baseUrl, response.token).also(pairingStore::save)
+        Pairing(baseUrl, response.token).also {
+            pairingStore.save(it)
+            (diary(applicationContext) as? DailyRepository)?.hide()
+        }
     }
 
     suspend fun syncNow(requireBackgroundPermission: Boolean = false): SyncResult = sessionOperation {
@@ -161,6 +199,7 @@ class SyncCoordinator(context: Context) {
                 // Retain the encrypted credential/receipt. An ambiguous transport or
                 // persistence failure must not permanently destroy authorization.
                 PeriodicSyncScheduler.cancel(applicationContext)
+                (diary(applicationContext) as? DailyRepository)?.hide()
                 throw SyncException(
                     "Pairing expired or was revoked. Connect this device again.",
                     error,
@@ -237,6 +276,16 @@ class SyncCoordinator(context: Context) {
         return CompletedSync(observedAt, status[KEY_NO_UPLOAD] == true)
     }
 
+    // A check that sends nothing updates the attempt, not the last encrypted receipt.
+    fun completionUpdates(): Flow<CompletedSync?> = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == KEY_LAST_SYNC) trySend(lastSync())
+        }
+        statusStore.registerOnSharedPreferenceChangeListener(listener)
+        trySend(lastSync())
+        awaitClose { statusStore.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.conflate()
+
     fun receiptUpdates(): Flow<SyncReceipt?> = pairingStore.receiptUpdates()
 
     data class SyncResult(
@@ -246,7 +295,6 @@ class SyncCoordinator(context: Context) {
     )
 
     private companion object {
-        val SESSION_MUTEX = Mutex()
         const val STATUS_PREFERENCES = "health_sync_status"
         const val KEY_LAST_SYNC = "last_sync"
         const val KEY_LAST_COUNT = "last_count"

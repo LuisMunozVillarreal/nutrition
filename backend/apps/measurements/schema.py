@@ -17,6 +17,7 @@ from apps.measurements.models import Measurement
 from apps.plans.locks import lock_plan_aggregate_rows
 from apps.plans.models import WeekPlan
 from apps.plans.validation import validated_week_plan_parameters
+from apps.users.models import User
 
 
 @strawberry.type
@@ -300,10 +301,10 @@ class MeasurementMutation:
         if user is None or not user.is_authenticated:
             raise PermissionError("Authentication required")
 
+        using = router.db_for_write(Measurement)
         try:
-            obj = Measurement.objects.get(pk=id, user=user)
-        except Measurement.DoesNotExist as e:
+            obj = Measurement.objects.using(using).get(pk=id, user=user)
+            obj.delete(using=using, measurement_owner_id=user.pk)
+        except (Measurement.DoesNotExist, User.DoesNotExist) as e:
             raise ValueError("Measurement not found") from e
-
-        obj.delete()
         return True

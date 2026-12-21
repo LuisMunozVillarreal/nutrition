@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, cast
 
 from django.apps import apps
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, router, transaction
 from django.utils import timezone
 
@@ -15,6 +16,10 @@ from apps.plans.locks import (
     lock_plan_aggregate_rows,
     lock_plan_owner,
 )
+
+
+class PurchaseOwnershipError(ValidationError, PermissionDenied):
+    """Keep diary validation errors while denying late admin writes with 403."""
 
 
 class _IntakeOwnerChanged(Exception):
@@ -126,6 +131,66 @@ def lock_intake_deletion_rows(
     return IntakeDeletionLocks(using, aggregate_locks, intakes, cupboard_locks)
 
 
+def writes_relation(kwargs: dict[str, Any], field: str) -> bool:
+    """Check the effective field set without consuming a caller's iterator.
+
+    Args:
+        kwargs: Save options forwarded to Django.
+        field: Foreign key name.
+
+    Returns:
+        Whether Django will write the relation.
+    """
+    if kwargs.get("update_fields") is None:
+        return True
+    fields = kwargs["update_fields"] = frozenset(kwargs["update_fields"])
+    return not fields.isdisjoint({field, f"{field}_id"})
+
+
+def validate_intake_owner(
+    intakes: models.QuerySet, user_id: int, field: str
+) -> None:
+    """Keep private labels and linked purchases in their original account.
+
+    Args:
+        intakes: Persisted entries affected by the move.
+        user_id: Destination owner.
+        field: Parent relation to flag in the admin form.
+
+    Raises:
+        ValidationError: If a transfer would expose private food or stock.
+    """
+    if (
+        intakes.filter(food__food__personalfood__isnull=False)
+        .exclude(food__food__personalfood__owner_id=user_id)
+        .exists()
+    ):
+        raise ValidationError({field: "Serving not found"})
+    if (
+        intakes.filter(cupboard_item_consumption__isnull=False)
+        .exclude(day__plan__user_id=user_id)
+        .exists()
+    ):
+        raise ValidationError(
+            {field: "Cannot transfer entries linked to cupboard stock"}
+        )
+
+
+def _restore_omitted_relations(
+    intake: "Intake",
+    previous: "Intake | None",
+    locks: PlanAggregateLocks,
+    kwargs: dict[str, Any],
+) -> None:
+    """Use the pair Django will persist when only one relation is written."""
+    if previous is None:
+        return
+    if not writes_relation(kwargs, "day"):
+        intake.day = locks.days_by_pk[previous.day_id]
+    if not writes_relation(kwargs, "food"):
+        intake.food_id = previous.food_id
+
+
 def lock_intake_cupboard_rows(
     intake: "Intake", previous: "Intake | None", using: str
 ) -> Any:
@@ -138,30 +203,50 @@ def lock_intake_cupboard_rows(
 
     Returns:
         A scoped bundle containing every old and destination cupboard row.
+
+    Raises:
+        ValidationError: If the source purchase or destination serving is
+            unavailable to its respective owner.
     """
     consumption_model = apps.get_model("foods", "CupboardItemConsumption")
     item_model = apps.get_model("foods", "CupboardItem")
-    serving_model = apps.get_model("foods", "Serving")
     item_ids = set()
-    if previous is not None:
-        item_ids.update(
+    # A diary copy reads the original purchase even if it is finished. Lock
+    # it together with the destination, never separately in source order.
+    basis = getattr(intake, "_stock_basis", None)
+    source_id = (
+        basis[0] if basis is not None else getattr(previous, "pk", None)
+    )
+    source_item_id = None
+    if source_id is not None:
+        source_item_id = (
             consumption_model.objects.using(using)
-            .filter(intake_id=previous.pk)
+            .filter(intake_id=source_id)
             .values_list("item_id", flat=True)
+            .first()
         )
+        if source_item_id is not None:
+            item_ids.add(source_item_id)
     if intake.food_id is not None:
-        food_id = (
-            serving_model.objects.using(using)
-            .filter(pk=intake.food_id)
-            .values_list("food_id", flat=True)
-            .get()
-        )
+        # Use the locked destination plan and the stored serving, not either
+        # caller-supplied relation, before calculating stock or nutrients.
+        owner_id = intake.day.plan.user_id
+        serving_model = apps.get_model("foods", "Serving")
+        try:
+            intake.food = (
+                serving_model.visible_to(owner_id)
+                .using(using)
+                .select_related("food")
+                .get(pk=intake.food_id)
+            )
+        except serving_model.DoesNotExist as error:
+            raise ValidationError({"food": "Serving not found"}) from error
         candidate_id = (
             item_model.objects.using(using)
             .filter(
-                food_id=food_id,
+                food_id=intake.food.food_id,
                 finished=False,
-                owner_id=intake.day.plan.user_id,
+                owner_id=owner_id,
             )
             .order_by("pk")
             .values_list("pk", flat=True)
@@ -171,7 +256,14 @@ def lock_intake_cupboard_rows(
             item_ids.add(candidate_id)
     from apps.foods.cupboard_locks import lock_cupboard_items
 
-    return lock_cupboard_items(item_ids, using)
+    locks = lock_cupboard_items(item_ids, using)
+    # A move can change the destination owner. Only the locked original day
+    # can authorize removing the old link, including when food is cleared.
+    if previous is not None and source_item_id is not None:
+        source = locks.items_by_pk.get(source_item_id)
+        if source is None or source.owner_id != previous.day.plan.user_id:
+            raise PurchaseOwnershipError("Cupboard item not found")
+    return locks
 
 
 class IntakeQuerySet(models.QuerySet):
@@ -200,12 +292,22 @@ class IntakeManager(
 
 
 @contextmanager
-def calendar_deletion(targets: models.QuerySet, using: str) -> Iterator[None]:
+def calendar_deletion(
+    targets: models.QuerySet,
+    using: str,
+    *,
+    measurement_owner_id: int | None = None,
+) -> Iterator[None]:
     """Lock calendar roots and deactivate their imports before collection.
 
     Args:
         targets: Day, WeekPlan or Measurement roots in an outer transaction.
         using: Database alias for the entire deletion.
+        measurement_owner_id: Required owner for a user-requested measurement
+            deletion, including every week it would remove.
+
+    Raises:
+        Measurement.DoesNotExist: If the caller cannot delete the whole tree.
     """
     day_model = apps.get_model("plans", "Day")
     plan_model = apps.get_model("plans", "WeekPlan")
@@ -237,13 +339,23 @@ def calendar_deletion(targets: models.QuerySet, using: str) -> Iterator[None]:
     for owner_id in sorted(owner_ids):
         lock_plan_owner(using=using, user_id=owner_id)
     if targets.model is measurement_model:
-        list(targets.select_for_update(of=("self",)).order_by("pk"))
+        measurements = targets.select_for_update(of=("self",)).order_by("pk")
+        if measurement_owner_id is None:
+            list(measurements)
+        else:
+            measurements.get(user_id=measurement_owner_id)
     locks = lock_plan_aggregate_rows(
         using=using,
         plan_ids=plans.values_list("pk", flat=True),
         day_ids=days.values_list("pk", flat=True),
     )
     try:
+        # A transferred week can retain the original owner's measurement.
+        # Only the locked rows, not the provisional owner set, authorize it.
+        if measurement_owner_id is not None and any(
+            plan.user_id != measurement_owner_id for plan in locks.plans
+        ):
+            raise measurement_model.DoesNotExist
         intake_locks = lock_intake_deletion_rows(
             intake_model.objects.using(using).filter(
                 day_id__in=locks.days_by_pk
@@ -286,11 +398,17 @@ class IntakeCascadeManager(
 class IntakeCascadeDeletionMixin:
     """Prelock cascaded intakes for direct plan/day instance deletion."""
 
-    def delete(self, *args: Any, **kwargs: Any) -> tuple[int, dict[str, int]]:
+    def delete(
+        self,
+        *args: Any,
+        measurement_owner_id: int | None = None,
+        **kwargs: Any,
+    ) -> tuple[int, dict[str, int]]:
         """Delete this root under the same locks as its custom queryset.
 
         Args:
             args (Any): Positional arguments forwarded to Django deletion.
+            measurement_owner_id: Caller requesting a measurement cascade.
             kwargs (Any): Keyword arguments forwarded to Django deletion.
 
         Returns:
@@ -304,7 +422,9 @@ class IntakeCascadeDeletionMixin:
         manager = cast(Any, model).objects
         with transaction.atomic(using=using):
             targets = manager.using(using).filter(pk=instance.pk)
-            with calendar_deletion(targets, using):
+            with calendar_deletion(
+                targets, using, measurement_owner_id=measurement_owner_id
+            ):
                 return models.Model.delete(instance, *args, **kwargs)
 
 
@@ -418,6 +538,9 @@ class Intake(Nutrients):
             str: string representation of the object.
         """
         if self.food:
+            # Admin cascade previews bypass the intake editor's queryset.
+            if hasattr(self.food.food, "personalfood"):
+                return f"{self.day} - Private serving - {self.meal.title()}"
             return (
                 f"{str(self.day)} - {str(self.food)} - {self.meal.title()} -"
                 f" {self.food.serving_size} ({self.food.serving_unit})"
@@ -477,6 +600,7 @@ class Intake(Nutrients):
         )
         if previous.day_id not in day_ids:
             raise _IntakeOwnerChanged
+        previous.day = locked_days[previous.day_id]
         return previous
 
     def _clear_write_locks(self) -> None:
@@ -486,25 +610,41 @@ class Intake(Nutrients):
         self._nutrition_locks = None
         self._nutrition_day_ids = ()
 
-    def save(self, *args: Any, **kwargs: Any) -> None:
+    def _write_alias(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> str:
+        """Require explicit save options before routing or checking relations."""
+        if args:
+            raise TypeError("Intake.save() requires keyword arguments")
+        return kwargs.get("using") or router.db_for_write(
+            type(self), instance=self
+        )
+
+    def save(
+        self, *args: Any, preserve_nutrients: bool = False, **kwargs: Any
+    ) -> None:
         """Atomically save an intake and all of its derived effects.
 
         Args:
             args (list): arguments.
+            preserve_nutrients: Persist an already scaled, locked intake
+                snapshot instead of deriving totals from today's serving.
             kwargs (dict): keyword arguments.
 
         Raises:
+            TypeError: If deprecated positional save arguments are supplied.
             RuntimeError: If an outer transaction must be retried after a
                 concurrent owner change, or the bounded retry is exhausted.
         """
-        using = kwargs.get("using") or router.db_for_write(
-            type(self), instance=self
-        )
+        using = self._write_alias(args, kwargs)
         entered_in_atomic = transaction.get_connection(using).in_atomic_block
         for attempt in range(3):
             try:
                 with transaction.atomic(using=using):
                     previous = self._lock_write_rows(using)
+                    _restore_omitted_relations(
+                        self, previous, self._nutrition_locks, kwargs
+                    )
                     cupboard_locks = lock_intake_cupboard_rows(
                         self, previous, using
                     )
@@ -529,7 +669,7 @@ class Intake(Nutrients):
                         for nutrient in NUTRIENT_LIST
                     )
 
-                    if self.food:
+                    if self.food and not preserve_nutrients:
                         for nutrient in NUTRIENT_LIST:
                             value = getattr(self.food, nutrient) or 0
                             setattr(self, nutrient, value * self.num_servings)
@@ -539,7 +679,13 @@ class Intake(Nutrients):
                     )
 
                     with activate_cupboard_item_locks(cupboard_locks):
-                        super().save(*args, **kwargs)
+                        if preserve_nutrients:
+                            # Both sodium and salt are already snapshotted.
+                            # Keep Django signals but skip Nutrients.save's
+                            # conversion from the rounded salt value.
+                            models.Model.save(self, *args, **kwargs)
+                        else:
+                            super().save(*args, **kwargs)
                 break
             except _IntakeOwnerChanged as error:
                 if entered_in_atomic or attempt == 2:

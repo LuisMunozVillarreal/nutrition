@@ -16,6 +16,7 @@ test('consent preserves the exact issuer and sends only a code and state to Andr
   const send = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ code: 'c'.repeat(43), state: request.state }) })
   const redirect = await consentRedirect(request, 'account-jwt', send)
   expect(send).toHaveBeenCalledWith('/api/health-sync/authorize/', expect.objectContaining({
+    body: JSON.stringify({ ...request, diary_consent: true }),
     method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer account-jwt' },
   }))

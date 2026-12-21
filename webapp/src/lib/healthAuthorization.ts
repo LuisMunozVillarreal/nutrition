@@ -33,7 +33,7 @@ export async function consentRedirect(
   const response = await send('/api/health-sync/authorize/', {
     method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(request),
+    body: JSON.stringify({ ...request, diary_consent: true }),
   })
   if (!response.ok) throw new Error('Could not authorize this device. Try signing in again.')
   const result = await response.json()

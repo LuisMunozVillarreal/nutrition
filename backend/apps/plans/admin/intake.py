@@ -4,15 +4,20 @@ import copy
 import datetime
 from typing import Any, Dict
 
+from django import forms
 from django.contrib import admin, messages
+from django.contrib.admin.options import BaseModelAdmin
+from django.db.models import F, Q, QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
+from apps.foods.models import CupboardItemConsumption, Serving
 from apps.foods.signals.handlers.cupboard import (
     CupboardItemConsumptionTooBigError,
 )
-from apps.libs.admin import round_field
+from apps.libs.admin import atomic_delete_selected, round_field
 
 from ..models import Day, Intake, IntakePicture
+from ..models.intake import IntakeCascadeDeletionMixin
 
 
 class IntakePictureInline(admin.TabularInline):
@@ -23,9 +28,73 @@ class IntakePictureInline(admin.TabularInline):
     show_change_link = True
 
 
+class IntakeForm(forms.ModelForm):
+    """Check the destination day even when the editor owns the label."""
+
+    def clean(self) -> dict[str, Any]:
+        """Reject mismatched pairs before standalone or inline saves.
+
+        Returns:
+            Validated intake fields.
+        """
+        super().clean()
+        data = self.cleaned_data
+        day, serving = data.get("day"), data.get("food")
+        if (
+            day
+            and serving
+            and not Serving.visible_to(day.plan.user_id)
+            .filter(pk=serving.pk)
+            .exists()
+        ):
+            self.add_error("food", "Serving not found")
+        return data
+
+
+class IntakeAccessMixin(BaseModelAdmin):
+    """Apply the same private serving policy to every intake editor."""
+
+    form = IntakeForm
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet:
+        """Exclude intakes whose labels the editor cannot see.
+
+        Args:
+            request: Admin request.
+
+        Returns:
+            Visible intakes, including manual entries.
+        """
+        visible = Serving.visible_to(request.user.pk)
+        return (
+            super()
+            .get_queryset(request)
+            .filter(Q(food__isnull=True) | Q(food__in=visible))
+        )
+
+    def get_field_queryset(
+        self, db: str | None, db_field: Any, request: HttpRequest
+    ) -> QuerySet | None:
+        """Apply autocomplete visibility to submitted IDs as well.
+
+        Args:
+            db: Database alias.
+            db_field: Relationship being edited.
+            request: Admin request.
+
+        Returns:
+            Visible servings or the default choices for other fields.
+        """
+        if db_field.name == "food":
+            return Serving.visible_to(request.user.pk).using(db)
+        return super().get_field_queryset(db, db_field, request)
+
+
 @admin.register(Intake)
-class IntakeAdmin(admin.ModelAdmin):
+class IntakeAdmin(IntakeAccessMixin, admin.ModelAdmin):
     """Intake admin class."""
+
+    actions = [atomic_delete_selected]
 
     # pylint: disable=duplicate-code
 
@@ -83,6 +152,30 @@ class IntakeAdmin(admin.ModelAdmin):
         "protein_g",
         "created_at",
     ]
+
+    def has_delete_permission(
+        self, request: HttpRequest, obj: Intake | None = None
+    ) -> bool:
+        """Reject invalid calendar selections before admin logs deletions.
+
+        Args:
+            request: Admin request for the root of the cascade.
+            obj: Intake visited by Django's deletion preview, if any.
+
+        Returns:
+            Whether this deletion can proceed to the locked model check.
+        """
+        view = getattr(request.resolver_match, "func", None)
+        root = getattr(view, "model_admin", self).model
+        if (
+            obj is not None
+            and issubclass(root, (Intake, IntakeCascadeDeletionMixin))
+            and CupboardItemConsumption.objects.filter(intake=obj)
+            .exclude(item__owner_id=F("intake__day__plan__user_id"))
+            .exists()
+        ):
+            return False
+        return super().has_delete_permission(request, obj)
 
     def get_changeform_initial_data(self, request: HttpRequest) -> Dict:
         """Get initial data for the change form.
@@ -147,7 +240,7 @@ class IntakeAdmin(admin.ModelAdmin):
             return HttpResponseRedirect(request.path)
 
 
-class IntakeInlineBase:
+class IntakeInlineBase(IntakeAccessMixin):
     """Intake inline class."""
 
     # pylint: disable=too-few-public-methods

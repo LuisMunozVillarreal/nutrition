@@ -2,9 +2,14 @@ package com.nutrition.healthsync.auth
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.nutrition.healthsync.storage.SecurePairingStore
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -13,6 +18,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CredentialStorageTest {
+    @Before fun setupWork() {
+        WorkManagerTestInitHelper.initializeTestWorkManager(ApplicationProvider.getApplicationContext<Context>(),
+            Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+    }
+
+    @After fun closeWork() = WorkManagerTestInitHelper.closeWorkDatabase()
+
     @Test fun `manifest routes only this flavor callback and activity removes code from its intent`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val scheme = com.nutrition.healthsync.BuildConfig.APPLICATION_ID

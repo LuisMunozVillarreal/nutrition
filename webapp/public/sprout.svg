@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<defs>
+<linearGradient id="blue" x2=".8" y2="1">
+<stop stop-color="#244CE2"/>
+<stop offset="1" stop-color="#081653"/>
+</linearGradient>
+<linearGradient id="fold" x2=".1" y2="1">
+<stop stop-color="#58ddc2"/>
+<stop offset="1" stop-color="#b2fff0"/>
+</linearGradient>
+</defs>
+<rect width="100" height="100" fill="url(#blue)"/>
+<path fill="white" d="M22 77V33Q22 19 36 23L40 28V62Q40 77 22 77Z"/>
+<path fill="#a0c0ff" d="M26 24Q35 18 44 28L76 69Q70 84 57 72L40 51V39Q38 25 26 24"/>
+<path fill="url(#fold)" d="M60 71V54Q60 43 78 41V68Q78 78 67 78Q62 78 56 71L51 65Q60 74 60 71Z"/>
+<path fill="#89ffcf" d="M55 41Q51 18 79 18Q78 40 55 41"/>
+</svg>

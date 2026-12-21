@@ -1,11 +1,13 @@
 package com.nutrition.healthsync
 
+import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.Insets
+import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
@@ -30,6 +32,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
@@ -202,21 +205,64 @@ class MainActivityModernUiTest {
     }
 
     @Test
-    fun `primary text is concise and sync is disabled until setup is complete`() {
+    fun `primary action opens setup instead of a disabled sync button`() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         val status = activity.findViewById<TextView>(R.id.text_status)
         val sync = activity.findViewById<MaterialButton>(R.id.btn_sync)
 
         assertTrue(status.text.length < 120)
-        assertFalse(sync.isEnabled)
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (!sync.isEnabled && System.nanoTime() < deadline) {
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertTrue(sync.isEnabled)
+        assertEquals("Set up sync", sync.text)
+        sync.performClick()
+        assertEquals(SettingsActivity::class.java.name, shadowOf(activity).nextStartedActivity.component?.className)
         assertEquals(View.GONE, activity.findViewById<View>(R.id.progress_sync).visibility)
     }
 
     @Test
-    fun `application exposes a branded launcher icon`() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "mdpi")
+    fun `launcher and toolbar share the full size Sprout mark without sync arrows`() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val toolbar = activity.findViewById<MaterialToolbar>(R.id.top_app_bar)
+        val launcher = requireNotNull(activity.getDrawable(activity.applicationInfo.icon)).toBitmap(32, 32)
+        val round = requireNotNull(activity.getDrawable(R.mipmap.ic_launcher_round)).toBitmap(32, 32)
 
         assertEquals(R.mipmap.ic_launcher, activity.applicationInfo.icon)
+        assertTrue(launcher.sameAs(round))
+        assertTrue(launcher.sameAs(requireNotNull(toolbar.logo).toBitmap(32, 32)))
+        assertEquals(Color.WHITE, launcher.getPixel(9, 17)) // Left stem
+        assertEquals(Color.rgb(137, 255, 207), launcher.getPixel(21, 9)) // Leaf
+        for (x in listOf(4, 27)) {
+            assertTrue(Color.green(launcher.getPixel(x, 16)) < 100) // Blue background, not arrows
+        }
+    }
+
+    @Test
+    fun `header icons align with cards and settings stays level after insets`() {
+        val home = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val settings = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        for ((bar, scroll) in listOf(
+            home.findViewById<MaterialToolbar>(R.id.top_app_bar) to home.findViewById<ScrollView>(R.id.main_scroll),
+            settings.findViewById<MaterialToolbar>(R.id.settings_app_bar) to settings.findViewById<ScrollView>(R.id.settings_scroll),
+        )) {
+            ViewCompat.dispatchApplyWindowInsets(bar, WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 48, 0, 0)).build())
+            bar.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST))
+            bar.layout(0, 0, bar.measuredWidth, bar.measuredHeight)
+            val icon = descendants(bar).filterIsInstance<android.widget.ImageView>().first()
+            val visibleStart = icon.left + (icon.width - icon.drawable.intrinsicWidth) / 2
+            assertEquals(scroll.getChildAt(0).paddingStart, visibleStart)
+            if (bar.logo != null) {
+                val menu = descendants(bar).filterIsInstance<androidx.appcompat.widget.ActionMenuView>().first()
+                assertEquals(icon.top + icon.bottom, menu.top + menu.bottom)
+            }
+        }
     }
 
     private fun descendants(root: View): Sequence<View> = sequence {

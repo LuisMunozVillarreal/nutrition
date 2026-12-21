@@ -15,6 +15,8 @@ from .intake import (
     Intake,
     IntakeCascadeDeletionMixin,
     IntakeCascadeManager,
+    validate_intake_owner,
+    writes_relation,
 )
 
 
@@ -231,6 +233,22 @@ class Day(IntakeCascadeDeletionMixin, Nutrients):
         """
         return self.intakes.count()
 
+    def _validate_plan(self, using: str) -> None:
+        """Check only entries moving away from their persisted plan."""
+        validate_intake_owner(
+            Intake.objects.using(using)
+            .filter(day_id=self.pk)
+            .exclude(day__plan_id=self.plan_id),
+            self.plan.user_id,
+            "plan",
+        )
+
+    def clean(self) -> None:
+        """Report incompatible transfers on the admin's plan field."""
+        super().clean()
+        if self.pk is not None and self.plan_id is not None:
+            self._validate_plan(router.db_for_write(type(self), instance=self))
+
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Save with the canonical WeekPlan-then-Day aggregate locks.
 
@@ -257,8 +275,13 @@ class Day(IntakeCascadeDeletionMixin, Nutrients):
                     plan_ids=(self.plan_id,),
                     day_ids=day_ids,
                 )
-                self.plan = aggregate_locks.plans_by_pk[self.plan_id]
             try:
+                if self.pk is not None and not writes_relation(kwargs, "plan"):
+                    self.plan = aggregate_locks.days_by_pk[self.pk].plan
+                else:
+                    self.plan = aggregate_locks.plans_by_pk[self.plan_id]
+                    if self.pk is not None:
+                        self._validate_plan(using)
                 kwargs["using"] = using
                 self._save_derived_fields(*args, **kwargs)
             finally:
