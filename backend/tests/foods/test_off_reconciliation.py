@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 import pytest
+from django.core.cache import cache
 from django.db.models import QuerySet
 
 from apps.foods.models import FoodProduct, Serving
@@ -16,6 +17,14 @@ from tests.foods.test_product_barcode_schema import (
     _off_payload,
     _off_url,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_off_quota():
+    """Keep shared OFF request slots from leaking between test cases."""
+    cache.clear()
+    yield
+    cache.clear()
 
 
 def _product(**changes):
