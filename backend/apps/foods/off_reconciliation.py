@@ -11,7 +11,6 @@ MISSING_BARCODES = (None, "", "0")
 PRIMARY_NUTRIENTS = ("energy_kcal", "protein_g", "fat_g", "carbs_g")
 
 
-@transaction.atomic
 def reconcile_off_product(
     draft: OpenFoodFactsProduct, *, may_update: bool
 ) -> FoodProduct | None:
@@ -29,6 +28,25 @@ def reconcile_off_product(
     Returns:
         FoodProduct | None: The existing product, or None for user review.
     """
+    if not may_update:
+        return _match(draft, lock=False)
+    with transaction.atomic():
+        product = _match(draft, lock=True)
+        if product is None or product.barcode not in MISSING_BARCODES:
+            return product
+        # Bypass save hooks so curated nutrients, timestamps, and servings
+        # remain untouched. The condition also protects non-locking backends.
+        FoodProduct.objects.filter(pk=product.pk).filter(
+            Q(barcode__isnull=True) | Q(barcode__in=("", "0"))
+        ).update(barcode=draft.barcode)
+        product.refresh_from_db()
+        if product.barcode != draft.barcode:
+            return None
+        return product
+
+
+def _match(draft: OpenFoodFactsProduct, *, lock: bool) -> FoodProduct | None:
+    """Find one shared match, locking candidates only for catalog writes."""
     barcode_matches = FoodProduct.objects.filter(
         barcode__in=equivalent_gtins(draft.barcode)
     )
@@ -38,18 +56,18 @@ def reconcile_off_product(
         return product
     if not draft.brand or draft.size is None or draft.size_unit is None:
         return None
+    # Lock inherited nutrient rows too while updating the shared catalog.
+    catalog = FoodProduct.objects.all()
+    if lock:
+        catalog = catalog.select_for_update()
     candidates = list(
-        FoodProduct.objects.select_for_update()
-        .filter(
+        catalog.filter(
             name__iexact=draft.name,
             brand__iexact=draft.brand,
             size=draft.size,
             size_unit=draft.size_unit,
-        )
-        .order_by("pk")[:2]
+        ).order_by("pk")[:2]
     )
-    # Lock the inherited food/nutrient rows too: their identity fields must
-    # remain stable until the barcode-only update has committed.
     product = barcode_matches.first()
     if product is not None:
         return product
@@ -67,13 +85,4 @@ def reconcile_off_product(
         )
     ):
         return None
-    if may_update:
-        # Bypass save hooks so curated nutrients, timestamps, and servings
-        # remain untouched. The condition also protects non-locking backends.
-        FoodProduct.objects.filter(pk=product.pk).filter(
-            Q(barcode__isnull=True) | Q(barcode__in=("", "0"))
-        ).update(barcode=draft.barcode)
-        product.refresh_from_db()
-        if product.barcode != draft.barcode:
-            product = None
     return product

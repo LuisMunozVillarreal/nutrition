@@ -12,6 +12,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from apps.foods.models import Serving
+from apps.foods.off_reconciliation import reconcile_off_product
 from apps.foods.open_food_facts import (
     equivalent_gtins,
     fetch_open_food_facts_product,
@@ -178,17 +179,13 @@ def _lookup(user: User, raw: Any) -> JsonResponse:
     if barcode is None:
         raise ValueError
     codes = equivalent_gtins(barcode)
-    candidates = (
-        Serving.visible_to(user.pk)
-        .select_related(
-            "food__foodproduct", "food__recipe", "food__personalfood"
-        )
-        .filter(
-            Q(food__foodproduct__barcode__in=codes)
-            | Q(food__personalfood__barcode__in=codes)
-        )
-        .order_by("pk")
+    visible = Serving.visible_to(user.pk).select_related(
+        "food__foodproduct", "food__recipe", "food__personalfood"
     )
+    candidates = visible.filter(
+        Q(food__foodproduct__barcode__in=codes)
+        | Q(food__personalfood__barcode__in=codes)
+    ).order_by("pk")
     local = candidates.first()
     if local:
         return _response({"food": _food(local)})
@@ -200,6 +197,12 @@ def _lookup(user: User, raw: Any) -> JsonResponse:
         getattr(product, field) is None for field in MACROS.values()
     ):
         return _response({"food": None})
+    # Diary consent never grants catalog writes, even for staff accounts.
+    match = reconcile_off_product(product, may_update=False)
+    if match is not None:
+        local = visible.filter(food_id=match.pk).order_by("pk").first()
+        if local:
+            return _response({"food": _food(local)})
     return _response(
         {
             "food": {
