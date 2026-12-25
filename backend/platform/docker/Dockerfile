@@ -1,4 +1,4 @@
-FROM debian:trixie-20261123-slim
+FROM debian:trixie-20261218-slim
 
 USER root
 
