@@ -240,27 +240,27 @@ jobs:
       - run:
           name: Export Production Backend Lockfile
           command: |
-            uv export --format requirements-txt --no-hashes --no-dev > /tmp/backend-production-requirements.txt
+            uv export --format requirements-txt --no-hashes --no-dev --no-emit-project > /tmp/backend-production-requirements.txt
       - run:
           name: Run Backend Production Dependency Audit
           command: |
-            IGNORE_ARGS=""
+            set --
             if [ -f ../.circleci/dependency-audit-pip-allowlist.txt ]; then
-              while IFS= read -r vuln_id; do
+              while IFS= read -r vuln_id || [ -n "$vuln_id" ]; do
                 case "$vuln_id" in
-                  ""|\#*)
-                    continue
-                    ;;
+                  ""|\#*) continue ;;
                 esac
-                IGNORE_ARGS="$IGNORE_ARGS --ignore-vuln $vuln_id"
+                set -- "$@" --ignore-vuln "$vuln_id"
               done < ../.circleci/dependency-audit-pip-allowlist.txt
             fi
 
+            status=0
             uvx --from pip-audit pip-audit \
               -r /tmp/backend-production-requirements.txt \
-              --no-deps \
-              --disable-pip \
-              $IGNORE_ARGS
+              --no-deps --disable-pip --strict --format json --aliases on --desc off \
+              "$@" > /tmp/backend-audit.json || status=$?
+            uv run --frozen python ../.circleci/scripts/check_backend_dependency_audit.py \
+              "$status" < /tmp/backend-audit.json
 
   webapp-dependency-audit:
     working_directory: ~/project/webapp
