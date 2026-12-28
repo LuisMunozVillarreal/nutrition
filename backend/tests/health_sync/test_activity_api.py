@@ -54,8 +54,8 @@ def post_json(client, path, payload, token=None):
 
 def _record(source_record_id="garmin-1", **overrides):
     """Build an activity record whose session lands on today's local date."""
-    now = timezone.now()
-    start = now - datetime.timedelta(hours=1)
+    now = timezone.localtime()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + datetime.timedelta(minutes=30)
     record = {
         "source_record_id": source_record_id,
@@ -201,9 +201,11 @@ def test_activity_upload_device_rate_limit_returns_retry_after(
 
 @pytest.mark.django_db
 def test_activity_upload_creates_exercise_and_import_idempotently(
-    client, user_factory, day_factory
+    client, user_factory, day_factory, mocker
 ):
-    """Verify activity synchronization behavior."""
+    """Import and replay today's activity during the first hour after midnight."""
+    now = datetime.datetime(2026, 12, 25, 0, 20, tzinfo=datetime.timezone.utc)
+    mocker.patch.object(timezone, "now", return_value=now)
     user = user_factory()
     day = day_factory(plan__user=user, day=timezone.localdate())
     token, device = HealthSyncDevice.issue(user, "Phone")
