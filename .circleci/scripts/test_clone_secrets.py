@@ -52,17 +52,20 @@ def _fake_kubectl(*args, **kwargs):
                 stdout=json.dumps(GCP_SOURCE_SECRET).encode("utf-8"),
                 stderr=b"",
             )
-        # Any other secret read is a create-if-absent existence check: NotFound.
+        # --ignore-not-found returns success with empty output for absence.
+        if "--ignore-not-found" in cmd:
+            assert cmd[cmd.index("-o") + 1] == "name"
+            return CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
         return CompletedProcess(args=cmd, returncode=1, stdout=b"", stderr=b"")
     return CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
 
 
-def _apply_calls(mock_run, expected_ns: str) -> list:
+def _write_calls(mock_run, expected_ns: str) -> list:
     return [
         call
         for call in mock_run.call_args_list
-        if call.args[0][0:3] == ["kubectl", "apply", "-n"]
-        and call.args[0][3] == expected_ns
+        if call.args[0][1] in ("create", "apply")
+        and call.args[0][2:4] == ["-n", expected_ns]
     ]
 
 
@@ -161,13 +164,10 @@ def test_main_refreshes_existing_copied_secret_and_restarts_backend(
 
     expected_ns = f"nutrition-staging--{sanitise_branch_name(branch)}"
     assert result.exit_code == 0
-    copied_applies = [
-        call
-        for call in _apply_calls(mock_run, expected_ns)
-        if json.loads(call.kwargs["input"])["metadata"]["name"]
-        == "nutrition-gcp-db-backup-credentials"
-    ]
-    assert len(copied_applies) == 1
+    writes = _write_calls(mock_run, expected_ns)
+    assert [
+        json.loads(c.kwargs["input"])["metadata"]["name"] for c in writes
+    ] == COPIED_SECRETS
     assert any(
         call.args[0]
         == [
@@ -210,8 +210,43 @@ def test_main_fresh_namespace_does_not_require_existing_backend(
     )
 
 
+@pytest.mark.parametrize("failure", ["timeout", "forbidden", "conflict"])
+def test_postgres_errors_never_overwrite_credentials(mock_run, failure):
+    """Abort on lookup errors or a concurrent create without logging data."""
+    branch = "feature/postgres"
+    namespace = f"nutrition-staging--{sanitise_branch_name(branch)}"
+
+    def fail_postgres(cmd, **kwargs):
+        if cmd[1:4] == ["get", "secret", "nutrition-postgresql"]:
+            if failure != "conflict":
+                code = 124 if failure == "timeout" else 1
+                return CompletedProcess(cmd, code, b"", b"PRIVATE-ERROR")
+        if cmd[1] == "create":
+            return CompletedProcess(
+                cmd, 1, b"", b"AlreadyExists PRIVATE-ERROR"
+            )
+        return _fake_kubectl(cmd, **kwargs)
+
+    mock_run.side_effect = fail_postgres
+    result = CliRunner().invoke(main, [branch])
+    assert result.exit_code == 1
+    assert "nutrition-postgresql" in result.output
+    assert "PRIVATE-ERROR" not in result.output
+    writes = [
+        call
+        for call in _write_calls(mock_run, namespace)
+        if json.loads(call.kwargs["input"])["metadata"]["name"]
+        == "nutrition-postgresql"
+    ]
+    if failure == "conflict":
+        assert [call.args[0][1] for call in writes] == ["create"]
+        assert writes[0].kwargs["capture_output"]
+    else:
+        assert not writes
+
+
 def test_main_apply_payload(mock_run, mocker):
-    """Test that each preview secret is applied with the expected shape."""
+    """Test that each preview secret is written with the expected shape."""
     runner = CliRunner()
     mocker.patch("time.sleep")
     mock_run.side_effect = _fake_kubectl
@@ -219,12 +254,12 @@ def test_main_apply_payload(mock_run, mocker):
     runner.invoke(main, ["feature/test"])
 
     expected_ns = f"nutrition-staging--{sanitise_branch_name('feature/test')}"
-    apply_calls = _apply_calls(mock_run, expected_ns)
-    assert len(apply_calls) == 6
+    write_calls = _write_calls(mock_run, expected_ns)
+    assert len(write_calls) == 6
 
     generated_seen = 0
     copied_seen = 0
-    for call in apply_calls:
+    for call in write_calls:
         payload: dict[str, Any] = json.loads(
             call.kwargs["input"].decode("utf-8")
         )
@@ -235,6 +270,8 @@ def test_main_apply_payload(mock_run, mocker):
             == "nutrition-preview"
         )
         assert payload["metadata"]["namespace"] == expected_ns
+        is_db = payload["metadata"]["name"] == "nutrition-postgresql"
+        assert call.args[0][1] == ("create" if is_db else "apply")
         if (
             payload["metadata"]["name"]
             == "nutrition-gcp-db-backup-credentials"
@@ -294,11 +331,11 @@ def test_main_secrets_are_preview_scoped_and_non_empty(mock_run, mocker):
     expected_ns = f"nutrition-staging--{sanitise_branch_name('feature/test')}"
 
     assert result.exit_code == 0
-    apply_calls = _apply_calls(mock_run, expected_ns)
-    assert len(apply_calls) == 6
+    write_calls = _write_calls(mock_run, expected_ns)
+    assert len(write_calls) == 6
 
     generated_values: list[str] = []
-    for call in apply_calls:
+    for call in write_calls:
         payload: dict[str, Any] = json.loads(
             call.kwargs["input"].decode("utf-8")
         )

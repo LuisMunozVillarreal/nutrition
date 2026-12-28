@@ -1,7 +1,9 @@
 """Tests for the CircleCI flux preview generation script."""
 
+import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -126,7 +128,7 @@ def test_generate_manifest_content():
     assert "initContainers:" in manifest
     assert manifest.count("name: REPAIR_USERLESS_PREVIEW_DB") == 1
     assert 'value: "https://custom.example.com"' in manifest
-    assert "newTag: v1.0.0" in manifest
+    assert yaml.safe_load(manifest)["spec"]["images"][0]["newTag"] == image_tag
     assert "value: custom.example.com" in manifest
     assert "name: HEALTH_SYNC_TOKEN_PEPPER" in manifest
     assert "name: HEALTH_SYNC_TRUSTED_PROXY_COUNT" in manifest
@@ -208,9 +210,7 @@ def test_main_execution(mock_check_output, mock_run):
         f"'nutrition-preview-{sanitized}' as "
         f"'nutrition-preview-sa-{sanitized}'."
     ) in result.output
-    mock_check_output.assert_called_with(
-        ["git", "config", "--get", "remote.origin.url"]
-    )
+    mock_check_output.assert_not_called()
     mock_run.assert_called_once()
 
 
@@ -226,7 +226,10 @@ def test_main_dry_run(mock_check_output):
     assert (
         "--- Dry Run: Applying the following to cluster ---" in result.output
     )
-    assert "url: ssh://git@github.com/user/repo.git" in result.output
+    assert (
+        "url: ssh://git@github.com/LuisMunozVillarreal/nutrition"
+        in result.output
+    )
     assert (
         f"serviceAccountName: nutrition-preview-sa-{sanitized}"
         in result.output
@@ -235,7 +238,20 @@ def test_main_dry_run(mock_check_output):
     assert "kind: ServiceAccount" in result.output
     assert "kind: Role" in result.output
     assert "kind: RoleBinding" in result.output
-    assert "branch: feature/test" in result.output
+    assert 'branch: "feature/test"' in result.output
+    documents = list(yaml.safe_load_all(result.output.split("\n", 1)[1]))
+    source = next(doc for doc in documents if doc["kind"] == "GitRepository")
+    assert source["spec"]["secretRef"]["name"] == "nutrition-git"
+
+
+def test_non_bmp_branch_round_trips_through_yaml():
+    """YAML must preserve non-BMP characters without surrogate escapes."""
+    branch = "feature/🚀"
+    result = CliRunner().invoke(main, [branch, "v1", "--dry-run"])
+    assert result.exit_code == 0
+    docs = yaml.safe_load_all(result.output.split("\n", 1)[1])
+    source = next(doc for doc in docs if doc["kind"] == "GitRepository")
+    assert source["spec"]["ref"]["branch"] == branch
 
 
 def test_git_repository_tracks_the_pr_branch_not_main(mock_check_output):
@@ -252,8 +268,26 @@ def test_git_repository_tracks_the_pr_branch_not_main(mock_check_output):
     )
 
     assert result.exit_code == 0
-    assert "branch: feat/samsung-health-steps" in result.output
-    assert "branch: main" not in result.output
+    assert 'branch: "feat/samsung-health-steps"' in result.output
+
+
+def test_preview_uses_the_stable_ssh_source_for_an_https_checkout(
+    mock_check_output,
+):
+    """The checkout transport must not determine where Flux sends its credential."""
+    # Given an HTTPS checkout and the operator-provisioned stable SSH source
+    mock_check_output.return_value = b"https://example.com/test/repo"
+    repository = Path(__file__).resolve().parents[2]
+    stable = yaml.safe_load(
+        (repository / "platform/flux/source.yaml").read_text()
+    )
+    # When generating the resources for the branch
+    result = CliRunner().invoke(main, ["feature/test", "v1", "--dry-run"])
+    docs = yaml.safe_load_all(result.output.split("\n", 1)[1])
+    preview = next(doc for doc in docs if doc["kind"] == "GitRepository")
+    # Then the credential and its SSH destination match the stable source
+    assert preview["spec"]["url"] == stable["spec"]["url"]
+    assert preview["spec"]["secretRef"] == stable["spec"]["secretRef"]
 
 
 def test_main_skip_main_branch():
@@ -281,15 +315,111 @@ def test_main_subprocess_error(mock_check_output, mock_run):
     assert "Failed to apply manifests" in result.output
 
 
-def test_main_fallback_repo(mock_check_output):
-    """Test fallback repo URL when git config fails."""
-    mock_check_output.side_effect = subprocess.CalledProcessError(1, "git")
-    runner = CliRunner()
+@pytest.mark.parametrize(
+    "case",
+    [
+        "current",
+        "eventual",
+        "old-condition",
+        "old-status",
+        "not-ready",
+        "wrong-branch",
+        "old-revision",
+        "backend",
+        "db-restore",
+        "webapp",
+        "api-error",
+        "rollout-error",
+        "superseded",
+    ],
+)
+def test_preview_wait_requires_current_rollout(tmp_path, case):
+    """Run the CI wait against offline Flux and Deployment snapshots."""
+    root = Path(__file__).resolve().parents[2]
+    config = yaml.safe_load((root / ".circleci/config.yml").read_text())
+    command = config["jobs"]["deploy-preview"]["steps"][-1]["run"]["command"]
+    branch, sha = "feature/preview", "a" * 40
+    revision = "other" if case == "wrong-branch" else branch
+    tag = "b" * 40 if case == "old-revision" else sha
+    flux = {
+        "metadata": {"generation": 2},
+        "spec": {},
+        "status": {
+            "observedGeneration": 1 if case == "old-status" else 2,
+            "lastAppliedRevision": f"{revision}@sha1:{tag}",
+            "conditions": [
+                {
+                    "type": "Ready",
+                    "status": "False" if case == "not-ready" else "True",
+                    "observedGeneration": 1 if case == "old-condition" else 2,
+                }
+            ],
+        },
+    }
 
-    result = runner.invoke(main, ["feature/test", "v1", "--dry-run"])
+    def deployment(component):
+        def container(name):
+            image_tag = "b" * 40 if case == name else sha
+            image = f"luismunozvillarreal/nutrition-{component}:{image_tag}"
+            return {"name": name, "image": image}
 
-    assert result.exit_code == 0
-    assert (
-        "url: https://github.com/LuisMunozVillarreal/nutrition"
-        in result.output
+        pod = {"containers": [container(component)]}
+        if component == "backend":
+            pod["initContainers"] = [container("db-restore")]
+        return json.dumps({"spec": {"template": {"spec": pod}}})
+
+    calls = tmp_path / "calls"
+    (tmp_path / "python3").symlink_to(sys.executable)
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text("""#!/bin/bash
+case "$1 $2" in
+  'annotate kustomization') ;;
+  'get kustomization')
+    [[ $CASE != api-error ]] || exit 1
+    if [[ $CASE == superseded && -s $CALLS || $CASE == eventual && ! $RETRIED ]]; then
+      FLUX=${FLUX/$CIRCLE_SHA1/old}
+    fi
+    if [[ $* == *jsonpath* ]]; then echo True; else echo "$FLUX"; fi ;;
+  'get deployment')
+    case $3 in
+      nutrition-backend) echo "$BACKEND" ;;
+      nutrition-webapp) echo "$WEBAPP" ;;
+    esac ;;
+  'rollout status')
+    echo "$3" >> "$CALLS"
+    [[ $CASE != rollout-error ]] ;;
+esac
+""")
+    kubectl.chmod(0o700)
+    clock = """
+now=0
+date() { echo "$now"; }
+sleep() { export RETRIED=1; now=$((now + 301)); }
+"""
+    result = subprocess.run(
+        ["/bin/bash", "-eo", "pipefail", "-c", clock + command],
+        cwd=root,
+        env={
+            "PATH": str(tmp_path),
+            "CIRCLE_BRANCH": branch,
+            "CIRCLE_SHA1": sha,
+            "CALLS": str(calls),
+            "CASE": case,
+            "FLUX": json.dumps(flux),
+            "BACKEND": deployment("backend"),
+            "WEBAPP": deployment("webapp"),
+        },
+        capture_output=True,
+        timeout=5,
+        check=False,
     )
+    if case in ("current", "eventual"):
+        assert result.returncode == 0, result.stderr
+        if case == "eventual":
+            assert b"Waiting for the current preview" in result.stdout
+        assert calls.read_text().splitlines() == [
+            "deployment/nutrition-backend",
+            "deployment/nutrition-webapp",
+        ]
+    else:
+        assert result.returncode != 0

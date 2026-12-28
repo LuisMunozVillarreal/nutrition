@@ -9,11 +9,12 @@ import time
 import click
 from sanitise_branch import sanitise_branch_name
 
+POSTGRES_NAME = "nutrition-postgresql"
 GENERATED_SECRET_SCHEMA = {
     "nutrition-webapp-nextauth-secret": {
         "nextauth-secret": lambda: secrets.token_urlsafe(32),
     },
-    "nutrition-postgresql": {
+    POSTGRES_NAME: {
         "postgresql-password": lambda: secrets.token_urlsafe(32),
     },
     "nutrition-django-secret-key": {
@@ -70,11 +71,15 @@ def wait_for_namespace(namespace: str, timeout_seconds: int = 300) -> None:
 
 def _secret_exists(secret_name: str, namespace: str) -> bool:
     """Return True when the secret already exists in the namespace."""
-    res = subprocess.run(
-        ["kubectl", "get", "secret", secret_name, "-n", namespace],
-        capture_output=True,
-        check=False,
-    )  # nosec: B603, B607
+    cmd = ["kubectl", "get", "secret", secret_name, "-n", namespace]
+    if secret_name == POSTGRES_NAME:
+        cmd.extend(
+            ["--ignore-not-found", "-o", "name", "--request-timeout=20s"]
+        )
+    res = subprocess.run(cmd, capture_output=True, check=False)  # nosec B603
+    if secret_name == POSTGRES_NAME:
+        res.check_returncode()
+        return bool(res.stdout.strip())
     return res.returncode == 0
 
 
@@ -93,7 +98,7 @@ def _create_generated_secret(
     fields: dict,
     target_namespace: str,
 ) -> None:
-    """Apply a freshly generated secret into the target namespace."""
+    """Provision a generated secret without replacing a concurrent DB create."""
     secret_data = {
         "apiVersion": "v1",
         "kind": "Secret",
@@ -108,11 +113,16 @@ def _create_generated_secret(
         "stringData": {key: generator() for key, generator in fields.items()},
     }
 
-    subprocess.run(
-        ["kubectl", "apply", "-n", target_namespace, "-f", "-"],
+    # PostgreSQL retains the first password on its persistent volume.
+    create_only = secret_name == POSTGRES_NAME
+    verb = "create" if create_only else "apply"
+    result = subprocess.run(
+        ["kubectl", verb, "-n", target_namespace, "-f", "-"],
         input=json.dumps(secret_data).encode("utf-8"),
-        check=True,
+        capture_output=create_only,
+        check=False,
     )  # nosec: B603, B607
+    result.check_returncode()
 
 
 def _copy_secret_from_source(secret_name: str, target_namespace: str) -> None:
@@ -171,17 +181,16 @@ def clone_secrets(target_namespace: str) -> None:
         target_namespace (str): The namespace to clone secrets to.
     """
     for secret_name, fields in GENERATED_SECRET_SCHEMA.items():
-        if _secret_exists(secret_name, target_namespace):
-            click.echo(f"Secret {secret_name} already exists. Skipping.")
-            continue
-        click.echo(f"Creating least-privilege preview secret {secret_name}...")
         try:
-            _create_generated_secret(secret_name, fields, target_namespace)
-        except (OSError, subprocess.CalledProcessError) as e:
+            if _secret_exists(secret_name, target_namespace):
+                click.echo(f"Secret {secret_name} already exists. Skipping.")
+                continue
             click.echo(
-                f"Error creating secret {secret_name}: {e}",
-                err=True,
+                f"Creating least-privilege preview secret {secret_name}..."
             )
+            _create_generated_secret(secret_name, fields, target_namespace)
+        except (OSError, subprocess.SubprocessError):
+            click.echo(f"Error provisioning secret {secret_name}.", err=True)
             sys.exit(1)
 
     for secret_name in COPIED_SECRETS:

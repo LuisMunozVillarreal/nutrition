@@ -1,5 +1,6 @@
 """Script to generate Flux Kustomization manifests for preview environments."""
 
+import json
 import os
 import subprocess  # nosec: B404
 import sys
@@ -35,6 +36,8 @@ def _build_preview_rbac(namespace: str, sanitized_branch: str) -> str:
 kind: Namespace
 metadata:
   name: {namespace}
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -152,10 +155,18 @@ spec:
         name: cluster-settings
   images:
     - name: luismunozvillarreal/nutrition-backend
-      newTag: {image_tag}
+      newTag: {json.dumps(image_tag)}
     - name: luismunozvillarreal/nutrition-webapp
-      newTag: {image_tag}
+      newTag: {json.dumps(image_tag)}
   patches:
+    # CI creates the preview namespace; the impersonated reconciler has only
+    # a namespaced Role. Do not include the stable overlay's Namespace.
+    - patch: |
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: nutrition-staging
+        $patch: delete
     - patch: |
         - op: replace
           path: /spec/rules/0/host
@@ -268,25 +279,8 @@ def main(branch: str, tag: str, domain: str | None, dry_run: bool) -> None:
     kustomization_name = f"{KUSTOMIZATION_PREFIX}{sanitized_branch}"
     service_account_name = _preview_service_account_name(sanitized_branch)
 
-    # 2. Determine Repo URL for the GitRepository source
-    try:
-        repo_url = (
-            subprocess.check_output(
-                ["git", "config", "--get", "remote.origin.url"]
-            )  # nosec: B607, B603
-            .strip()
-            .decode("utf-8")
-        )
-        # Fix for Flux GitRepository validation: must be http/s or ssh
-        if repo_url.startswith("git@"):
-            # Convert start 'git@github.com:' -> 'ssh://git@github.com/'
-            repo_url = "ssh://" + repo_url.replace(":", "/", 1)
-    except subprocess.CalledProcessError:
-        repo_url = (
-            "https://github.com/LuisMunozVillarreal/nutrition"  # Fallback
-        )
-
-    # 3. Generate the GitRepository Manifest
+    # nutrition-git authenticates only the canonical Nutrition SSH source,
+    # independently of how CI checked out this branch.
     git_repo_manifest = f"""apiVersion: source.toolkit.fluxcd.io/v1beta2
 kind: GitRepository
 metadata:
@@ -294,11 +288,11 @@ metadata:
   namespace: flux-system
 spec:
   interval: 1m0s
-  url: {repo_url}
+  url: ssh://git@github.com/LuisMunozVillarreal/nutrition
   ref:
-    branch: {branch}
+    branch: {json.dumps(branch, ensure_ascii=False)}
   secretRef:
-    name: flux-system
+    name: nutrition-git
 """
 
     # 4. Combine Manifests
