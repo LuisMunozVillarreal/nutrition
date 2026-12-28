@@ -512,3 +512,13 @@ test('readBarcodeFromVideo returns null when detection throws', async () => {
   }
   assert.equal(await scanner.readBarcodeFromVideo({}, detector), null)
 })
+
+test('abort releases a scan even when native detection never finishes', async () => {
+  const controller = new AbortController()
+  const results = []
+  scanner.readBarcodeFromVideo({}, { detect: () => new Promise(() => {}) }, controller.signal)
+    .then(value => results.push(value))
+  controller.abort()
+  await new Promise(setImmediate)
+  assert.deepEqual(results, [null])
+})
