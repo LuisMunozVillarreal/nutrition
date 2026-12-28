@@ -131,9 +131,10 @@ def test_activity_upload_preserves_public_validation_messages(
         "future_observed": {"observed_at": future.isoformat()},
         "start_time": {"start_time": "invalid"},
         "end_time": {"end_time": "invalid"},
-        "order": {"start_time": now.isoformat()},
+        "order": {"start_time": now.isoformat(), "end_time": now.isoformat()},
         "duration": {
-            "start_time": (now - datetime.timedelta(hours=25)).isoformat()
+            "start_time": (now - datetime.timedelta(hours=25)).isoformat(),
+            "end_time": now.isoformat(),
         },
         "future_activity": {
             "start_time": future.isoformat(),
