@@ -20,4 +20,6 @@
     <string name="capture_barcode">Barcode</string>
     <string name="capture_lookup">Look up</string>
     <string name="capture_done">Close</string>
+    <string name="capture_matches">Possible matches in your foods</string>
+    <string name="capture_candidate">%1$s · %2$s</string>
 </resources>

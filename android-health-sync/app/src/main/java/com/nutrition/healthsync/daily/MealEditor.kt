@@ -1,6 +1,5 @@
 package com.nutrition.healthsync.daily
 
-import android.content.DialogInterface
 import android.text.InputType
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
@@ -38,10 +37,13 @@ class MealEditor internal constructor(
     private val retained = ViewModelProvider(activity)[MealEditorState::class.java]
     private val state get() = store.state.value
     private var current: MealForm? = null
+    private var picker: LogFoodPicker? = null
 
     init {
+        activity.addOnNewIntentListener { if (it.hasExtra("open")) closePicker() }
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
+                closePicker()
                 val form = current
                 if (form != null && !form.dialog.isShowing) discardReview()
                 current = null
@@ -65,6 +67,7 @@ class MealEditor internal constructor(
         activity.lifecycleScope.launch {
             store.state.collect { latest ->
                 retained.scan?.let { if (it.owner != latest.ownerKey) retained.cancelScan() }
+                picker?.let { if (it.account != latest.ownerKey) closePicker() }
                 val form = current ?: return@collect
                 if (form.account != latest.ownerKey) {
                     discardReview()
@@ -85,6 +88,7 @@ class MealEditor internal constructor(
 
     private fun text(id: Int, vararg values: Any) = activity.getString(id, *values)
     private fun form(title: Int, action: Int? = null): MealForm {
+        closePicker()
         if (current != null) discardReview()
         // Restoring the underlying review does not supersede a scan launched over it.
         else if (retained.review == null) retained.cancelScan()
@@ -147,66 +151,24 @@ class MealEditor internal constructor(
         }
     }
 
+    private fun closePicker() {
+        picker?.dismiss()
+        picker = null
+    }
+
     fun open(date: String, meal: String? = null) {
-        val picker = MealPicker(state)
-        val form = form(R.string.meal_editor_add)
-        val body = form.body
+        if (!active(state.ownerKey)) return
+        closePicker()
+        discardReview()
+        current?.dialog?.dismiss()
+        current = null
         val target = suggestedMeal(meal, LocalTime.now().hour)
-        body.mealLabel("${target.mealTitle()} · ${date.mealDate()}", true)
-        val search = body.mealField(R.string.meal_editor_search, "")
-        search.endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
-        val barcode = body.mealAction(text(R.string.meal_editor_scan)) {
-            if (active(form.account)) {
-                val code = search.content()
-                if (code.isNotBlank() && code.all(Char::isDigit)) lookup(date, target, code)
-                else scan(date, target)
+        picker = LogFoodPicker(activity, state, date, target, ::closePicker) { source, action ->
+            if (picker === source && active(source.account)) {
+                // A form replaces the picker. The camera sits above it so Back restores the search.
+                action(this)
             }
         }
-        body.mealAction(text(R.string.meal_editor_new)) {
-            if (active(form.account)) review(date, target, LabelDraft(name = search.content().takeUnless {
-                it.all(Char::isDigit)
-            }.orEmpty()))
-        }
-        var filter = FoodList.ALL
-        val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        fun render() {
-            rows.removeAllViews()
-            val query = search.content()
-            barcode.setText(if (query.isNotEmpty() && query.all(Char::isDigit)) R.string.meal_editor_check
-                else R.string.meal_editor_scan)
-            val matches = picker.find(filter, query)
-            if (matches.isEmpty()) rows.mealLabel(text(R.string.meal_editor_none))
-            fun page(offset: Int) {
-                for (food in matches.drop(offset).take(12)) {
-                    rows.mealAction(food.name) { if (active(form.account)) pick(date, food, target) }
-                    rows.mealLabel(text(R.string.meal_editor_portion, food.serving, food.kcal.mealText()))
-                }
-                if (offset + 12 < matches.size) {
-                    rows.mealAction(text(R.string.meal_editor_more)) {
-                        rows.removeViewAt(rows.childCount - 1)
-                        page(offset + 12)
-                    }
-                }
-            }
-            page(0)
-        }
-        val filters = mapOf(
-            text(R.string.meal_editor_all) to FoodList.ALL,
-            text(R.string.meal_editor_recent) to FoodList.RECENT,
-            text(R.string.meal_editor_favourites) to FoodList.FAVOURITES,
-            text(R.string.meal_editor_recipes) to FoodList.RECIPES,
-        )
-        body.mealChoices(filters.keys.toList(), filters.keys.first()) {
-            filter = filters.getValue(it)
-            render()
-        }
-        body.addView(rows)
-        search.editText!!.doAfterTextChanged { render() }
-        render()
-        form.dialog.setButton(DialogInterface.BUTTON_NEUTRAL, text(R.string.meal_editor_copy)) { _, _ ->
-            if (active(form.account)) copy(date, target)
-        }
-        form.show()
     }
 
     fun pick(date: String, food: Food, meal: String? = null) {
@@ -378,7 +340,7 @@ class MealEditor internal constructor(
             current?.dialog?.dismiss()
             current = null
         } else retained.cancelScan()
-        val request = BarcodeScan(account, date, suggestedMeal(meal, LocalTime.now().hour), capture.scanner())
+        val request = BarcodeScan(account, date, suggestedMeal(meal, LocalTime.now().hour), capture.scanner?.invoke())
         retained.scan = request
         awaitScan(request)
     }
@@ -387,7 +349,7 @@ class MealEditor internal constructor(
         val source = current
         activity.lifecycleScope.launch {
             val code = try {
-                request.result.await()
+                capture.awaitScan(request)
             } catch (cancelled: CancellationException) {
                 // A rotating activity stops waiting, but only scanner cancellation ends the request.
                 if (isActive && retained.scan === request) retained.scan = null
@@ -397,6 +359,12 @@ class MealEditor internal constructor(
                 if (retained.scan !== request) return@withResumed
                 retained.scan = null
                 if (!active(request.owner) || current !== source || source?.dialog?.isShowing == false) return@withResumed
+                if (request.photos.isNotEmpty()) {
+                    val draft = MealDraft(request.owner, request.date, request.meal, LabelDraft(), false)
+                    draft.capture = CaptureSession().also { it.unread.addAll(request.photos) }
+                    showReview(draft)
+                    return@withResumed
+                }
                 showLookup(BarcodeLookup(request.owner, request.date, request.meal, code?.takeIf { it.isNotBlank() }))
             }
         }
@@ -509,9 +477,19 @@ class MealEditor internal constructor(
         fun photos() {
             if (!active(form.account) || form.busy) return
             val pending = session.capture ?: CaptureSession().also { session.capture = it }
-            capture.labels(code.content(), pending, { session.capture = null }) { result ->
+            capture.labels(code.content(), pending, { session.capture = null }, state.snapshot.foods, { food ->
+                if (form.dialog.isShowing && active(form.account)) {
+                    val entry = Entry(date = session.date, meal = session.meal, food = food,
+                        quantity = MealPicker(state).quantity(food))
+                    entryForm(entry, editing = false, match = MatchedDraft(form.account, entry))
+                }
+            }) { result ->
                 if (!form.dialog.isShowing || !active(form.account)) return@labels
                 if (result.name.isNotBlank()) name.editText!!.setText(result.name)
+                // A front-only photo must not clear a nutrition panel entered earlier.
+                if (result.serving.isBlank() && listOf(result.kcal, result.protein, result.carbs, result.fat).all { it == null }) {
+                    return@labels
+                }
                 serving.editText!!.setText(result.serving)
                 // Each label has its own serving basis. Never mix old and new nutrient values.
                 kcal.editText!!.setText(result.kcal?.mealText().orEmpty())

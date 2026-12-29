@@ -204,7 +204,7 @@ class DailyHomeActivityTest {
     @Test
     fun `foreground scan in Foods follows Today unless a diary date was selected`() {
         afterDateChange(before = { searchRecipes() }) { today ->
-            tap("Scan barcode")
+            tap("Scan food")
             assertEquals(today, store.requests.last())
             assertTrue(labels().containsAll(listOf("Log for ${today.mealDate()}", "pie")))
         }
@@ -226,7 +226,8 @@ class DailyHomeActivityTest {
         afterDateChange { today ->
             tap("Log meal")
             idle()
-            assertTrue(dialogLabels().any { it.endsWith(today.mealDate()) })
+            assertTrue(views().any { it.isShown && it.contentDescription?.endsWith(today.mealDate()) == true &&
+                it is TextView && it.text.endsWith(" · Today") })
         }
     }
 
