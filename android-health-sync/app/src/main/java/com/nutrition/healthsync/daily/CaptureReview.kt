@@ -21,6 +21,8 @@ internal class CaptureReview(
     take: () -> Unit,
     choose: () -> Unit,
     onDismiss: () -> Unit,
+    private val foods: List<Food>,
+    private val onMatch: (Food) -> Unit,
     onDraft: (LabelDraft) -> Unit,
 ) {
     private val photos = session.photos
@@ -28,6 +30,7 @@ internal class CaptureReview(
     val remaining get() = 6 - photos.size
     private val content = View.inflate(activity, R.layout.capture_labels, null)
     private val summary = content.findViewById<TextView>(R.id.capture_summary)
+    private val matches = content.findViewById<LinearLayout>(R.id.capture_matches)
     private val strip = content.findViewById<LinearLayout>(R.id.capture_photos)
     private val camera = content.findViewById<MaterialButton>(R.id.capture_take)
     private val picker = content.findViewById<MaterialButton>(R.id.capture_choose)
@@ -58,12 +61,24 @@ internal class CaptureReview(
         picker.isEnabled = camera.isEnabled
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = !reading && photos.isNotEmpty()
         strip.removeAllViews()
+        matches.removeAllViews()
         if (reading) {
             summary.setText(R.string.capture_reading)
             return
         }
         photos.forEachIndexed { index, photo -> strip.addView(thumbnail(index, photo)) }
-        draft = readLabel(photos.map { it.text }, barcode)
+        val texts = photos.map { it.text }
+        val label = readLabel(texts, barcode)
+        draft = label.copy(name = packageNameHint(texts).ifBlank { label.name })
+        if (texts.isNotEmpty()) {
+            val candidates = packageMatches(texts, foods)
+            if (candidates.isNotEmpty()) matches.mealLabel(activity.getString(R.string.capture_matches), true)
+            for (food in candidates) {
+                matches.mealAction(activity.getString(R.string.capture_candidate, food.name, food.serving)) {
+                    if (dialog.isShowing) onMatch(food)
+                }
+            }
+        }
         summary.text = when {
             photos.isEmpty() -> activity.getString(R.string.capture_hint)
             draft == LabelDraft(barcode = barcode) -> activity.getString(R.string.capture_empty)

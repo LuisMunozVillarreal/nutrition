@@ -1,0 +1,12 @@
+<resources>
+    <string name="scan_food_title">Scan food</string>
+    <string name="scan_food_hint">Point at a barcode or take a photo of the pack or nutrition label.</string>
+    <string name="scan_food_photo_hint">Take a photo of the pack or nutrition label.</string>
+    <string name="scan_food_permission">Allow camera access to scan barcodes and take label photos. Images stay on this device.</string>
+    <string name="scan_food_photo_permission">Allow camera access to take label photos. Images stay on this device.</string>
+    <string name="scan_food_allow">Allow camera</string>
+    <string name="scan_food_settings">Open app settings</string>
+    <string name="scan_food_manual">Enter barcode</string>
+    <string name="scan_food_failed">Could not take a photo. Try again or choose photos.</string>
+    <item name="scan_digits" type="id" />
+</resources>

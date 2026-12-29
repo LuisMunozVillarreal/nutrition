@@ -43,7 +43,13 @@ internal class MealEditorState : ViewModel() {
     }
 }
 
-internal class BarcodeScan(val owner: String, val date: String, val meal: String, val result: Deferred<String?>)
+internal class BarcodeScan(val owner: String, val date: String, val meal: String, injected: Deferred<String?>?) {
+    val key = java.util.UUID.randomUUID().toString()
+    val native = if (injected == null) kotlinx.coroutines.CompletableDeferred<String?>() else null
+    val result = injected ?: checkNotNull(native)
+    var launched = false
+    var photos = emptyList<android.net.Uri>()
+}
 
 internal class BarcodeLookup(val owner: String, val date: String, val meal: String, val raw: String?) {
     var result: Deferred<Food?>? = null

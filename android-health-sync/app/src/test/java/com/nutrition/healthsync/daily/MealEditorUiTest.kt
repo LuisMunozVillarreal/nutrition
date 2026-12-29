@@ -38,7 +38,9 @@ class MealEditorUiTest {
         override fun onCreate(savedInstanceState: Bundle?) {
             setTheme(R.style.AppTheme)
             super.onCreate(savedInstanceState)
-            val capture = FoodCapture(this, scanner = { CompletableDeferred<String?>().also(scans::add) }) { uri ->
+            val capture = if (useNative) FoodCapture(this) {
+                LabelPhoto(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888), "Farm House\nRolled Oats")
+            } else FoodCapture(this, scanner = { CompletableDeferred<String?>().also(scans::add) }) { uri ->
                 val text = if (uri.lastPathSegment == "front") "Oat Drink" else {
                     reading.await()
                     "Per 100 ml\nEnergy 42 kcal\nProtein 2 g\nFat 0 g"
@@ -48,6 +50,7 @@ class MealEditorUiTest {
             editor = MealEditor(this, currentStore, capture) { dates.add(it) }
         }
         companion object {
+            var useNative = false
             lateinit var currentStore: DiaryStore
             lateinit var reading: CompletableDeferred<Unit>
             val scans = mutableListOf<CompletableDeferred<String?>>()
@@ -58,14 +61,24 @@ class MealEditorUiTest {
     private val editor get() = host.get().editor
     private val dates get() = Host.dates
     private val dialog: Dialog get() = requireNotNull(ShadowDialog.getLatestDialog())
-    private val controls get() = (dialog.window!!.decorView as ViewGroup).descendants.filterIsInstance<TextView>()
+    private val content get() = host.get().findViewById<ViewGroup>(android.R.id.content)
+    private val picker get() = content.descendants.filterIsInstance<LogFoodPicker>().singleOrNull()
+    private val controls get() = (picker ?: dialog.window!!.decorView as ViewGroup).descendants.filterIsInstance<TextView>()
     private fun field(hint: String) = controls.filterIsInstance<TextInputEditText>().first { it.hint == hint }
     private fun tap(label: String) {
-        controls.first { it.text.toString() == label && it.isClickable && it.visibility == View.VISIBLE }.performClick()
+        val screen = picker
+        if (screen == null) {
+            controls.first { it.text.toString() == label && it.isClickable && it.visibility == View.VISIBLE }.performClick()
+        } else {
+            val view = screen.descendants.first { it.isShown && (it.contentDescription == label ||
+                it is TextView && it.text.toString() == label) }
+            generateSequence(view) { it.parent as? View }.first { it.isClickable }.performClick()
+        }
         shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Before fun start() {
+        Host.useNative = false
         dates.clear()
         Host.scans.clear()
         Host.currentStore = store
@@ -75,6 +88,25 @@ class MealEditorUiTest {
 
     @After fun close() {
         host.pause().stop().destroy()
+    }
+
+    @Test fun `native scan returns a package to the same meal after rotation and never auto logs`() {
+        val food = oats.copy(name = "Farm House Rolled Oats")
+        store.state.value = store.state.value.copy(snapshot = Snapshot("u", listOf(food)))
+        Host.useNative = true
+        host.recreate()
+        editor.scan(day, "dinner")
+        val launch = requireNotNull(shadowOf(host.get()).nextStartedActivityForResult)
+        assertTrue(launch.intent.component!!.className.endsWith(".ScanFoodActivity"))
+        host.recreate()
+        host.get().activityResultRegistry.dispatchResult(launch.requestCode, android.app.Activity.RESULT_OK,
+            android.content.Intent().putStringArrayListExtra("photos", arrayListOf("content://photos/oats")))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(store.codes.isEmpty())
+        assertTrue(store.saved.isEmpty())
+        tap("Farm House Rolled Oats · 40 g")
+        tap("Log food")
+        assertEquals("dinner", store.saved.single().single().meal)
     }
 
     @Test fun `recreating a review retains raw corrections and saves only on confirmation`() {
@@ -140,12 +172,16 @@ class MealEditorUiTest {
         androidx.core.content.FileProvider().attachInfo(activity, checkNotNull(info))
         tap("Take photo")
         val request = shadowOf(host.get()).nextStartedActivityForResult
-        val file = java.io.File(host.get().cacheDir, "label_photos").listFiles()!!.single()
+        assertTrue(request.intent.getBooleanExtra("photoOnly", false))
+        val dir = java.io.File(activity.cacheDir, "label_photos").apply { mkdirs() }
+        val file = java.io.File.createTempFile("label-", ".jpg", dir)
+        val uri = androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.capture", file)
         host.recreate()
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(file.exists())
         assertTrue(dialog.isShowing)
-        host.get().activityResultRegistry.dispatchResult(request.requestCode, android.app.Activity.RESULT_OK, null)
+        host.get().activityResultRegistry.dispatchResult(request.requestCode, android.app.Activity.RESULT_OK,
+            android.content.Intent().putStringArrayListExtra("photos", arrayListOf(uri.toString())))
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(controls.any { it.text == "Reading photos…" })
         host.recreate()
@@ -166,6 +202,123 @@ class MealEditorUiTest {
         tap("Create and log")
         assertEquals(Entry(date = day, meal = "dinner", quantity = 2.3,
             food = Food("", "Oat Drink", "100 ml", 42.0, 2.0, 8.0, 0.0, "00123457")), store.saved.single().single())
+    }
+
+    @Test fun `log food covers the activity and both back controls return to the selected day`() {
+        val screen = Robolectric.buildActivity(DailyHomeActivityTest.Host::class.java).setup()
+        try {
+            with(screen.get()) {
+                val content = findViewById<ViewGroup>(android.R.id.content)
+                val home = findViewById<View>(R.id.daily_home_root)
+                val log = findViewById<View>(R.id.daily_home_log)
+                fun showPicker() {
+                    log.performClick()
+                    shadowOf(Looper.getMainLooper()).idle()
+                    assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
+                    assertFalse(home.isShown)
+                    val picker = content.descendants.filterIsInstance<TextView>().single { it.text == "Log food" }
+                    assertTrue(picker.isShown)
+                    val overlay = content.descendants.filterIsInstance<LogFoodPicker>().single()
+                    assertEquals(content.height, overlay.height)
+                    assertEquals(content.width, overlay.width)
+                }
+                showPicker()
+                content.descendants.single { it.isShown && it.contentDescription == "Back" }.performClick()
+                assertTrue(log.isShown)
+                assertTrue(findViewById<View>(R.id.daily_home_today).isSelected)
+                content.descendants.single { it.contentDescription == "Previous day" }.performClick()
+                val date = store.requests.last()
+                showPicker()
+                onBackPressedDispatcher.onBackPressed()
+                assertTrue(log.isShown)
+                assertTrue(findViewById<View>(R.id.daily_home_diary).isSelected)
+                assertTrue(content.descendants.filterIsInstance<TextView>().any { it.isShown && it.text == date.mealDate() })
+                assertFalse(content.descendants.any { it is TextView && it.text == "Log food" })
+            }
+        } finally {
+            screen.pause().stop().destroy()
+        }
+    }
+
+    @Test @Config(qualifiers = "w320dp-h568dp-night")
+    fun `picker starts at recent portions and searches the catalogue with filters and paging`() {
+        val pie = Food("pie", "Apple pie", "1 slice", 200.0, recipe = true)
+        val foods = listOf(oats, pie) + (1..12).map { Food("$it", "Apple $it", "100 g", 60.0) }
+        store.state.value = store.state.value.copy(snapshot = store.state.value.snapshot.copy(foods = foods),
+            favourites = setOf("pie"))
+        editor.open(day, "breakfast")
+        shadowOf(Looper.getMainLooper()).idle()
+        fun shown(label: String) = controls.any { it.isShown && it.text == label }
+        assertTrue(controls.single { it.text == "Recent" }.isSelected)
+        assertTrue(shown("Copy breakfast") && shown("Review portions"))
+        assertTrue(shown("Oats") && shown("40 g") && shown("140 kcal"))
+        assertFalse(shown("Apple pie"))
+        val query = field("Food or barcode")
+        val footer = controls.single { it.text == "New food" }
+        val rect = android.graphics.Rect()
+        assertTrue(footer.getGlobalVisibleRect(rect))
+        assertEquals(footer.height, rect.height())
+        val initialTop = rect.top
+        query.setText(" APPLE ")
+        assertTrue(controls.single { it.text == "All" }.isSelected)
+        assertTrue(shown("Apple pie"))
+        assertFalse(shown("Apple 12"))
+        tap("Show more")
+        assertTrue(shown("Apple 12"))
+        val scroll = picker!!.descendants.filterIsInstance<android.widget.ScrollView>().single()
+        scroll.scrollTo(0, scroll.getChildAt(0).height)
+        assertTrue(scroll.scrollY > 0)
+        assertTrue(footer.getGlobalVisibleRect(rect))
+        assertEquals(initialTop, rect.top)
+        scroll.scrollTo(0, 0)
+        tap("Recipes")
+        assertTrue(shown("Apple pie") && !shown("Apple 1"))
+        query.setText("app")
+        assertTrue("Refining a search must keep an explicit filter", shown("Apple pie") && !shown("Apple 1"))
+        tap("Favourites")
+        assertTrue(shown("Apple pie") && !shown("Apple 1"))
+        tap("Recent")
+        assertTrue(shown("No foods found"))
+        query.setText("96385074")
+        assertTrue(shown("Scan") && shown("Look up barcode"))
+        tap("Scan")
+        assertEquals(1, Host.scans.size)
+        Host.scans.single().cancel()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(query.isAttachedToWindow)
+        assertEquals("96385074", query.text.toString())
+        assertTrue(store.codes.isEmpty())
+    }
+
+    @Test fun `picker changes meal and date before opening the portion form`() {
+        editor.open(day, "dinner")
+        tap("Dinner · Sat, 31 Oct 2026")
+        tap("Breakfast")
+        tap("Date: Sat, 31 Oct 2026")
+        val calendar = dialog as android.app.DatePickerDialog
+        calendar.updateDate(2026, 10, 2)
+        calendar.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        tap("Done")
+        assertTrue(controls.any { it.text == "Copy breakfast" && it.isShown })
+        assertTrue("Copy must now offer the day before 2 Nov", controls.any { it.text == "Sun, 1 Nov 2026" && it.isShown })
+        tap("Oats")
+        assertTrue(picker == null)
+        tap("Log food")
+        assertEquals(entry.copy(id = "", revision = "", date = "2026-11-02"), store.saved.single().single())
+        assertTrue(picker == null)
+    }
+
+    @Test fun `account change removes the picker and rejects taps on detached results`() {
+        editor.open(day, "lunch")
+        val scan = controls.single { it.text == "Scan" }
+        val original = store.state.value
+        store.state.value = original.copy(origin = "other")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(picker == null)
+        store.state.value = original
+        scan.performClick()
+        assertTrue(Host.scans.isEmpty())
     }
 
     @Test fun `quick log honours meal and last serving without modifying previous entry`() {
@@ -268,7 +421,7 @@ class MealEditorUiTest {
 
     @Test fun `invalid barcode never reaches lookup and a correction uses its canonical code`() {
         editor.open(day, "breakfast")
-        field("Search foods or enter a barcode").setText("123")
+        field("Food or barcode").setText("123")
         tap("Look up barcode")
         assertTrue(store.codes.isEmpty())
         field("Barcode").setText("0042100005264")
@@ -303,7 +456,7 @@ class MealEditorUiTest {
 
     @Test fun `scanner result after rotation starts one lookup for the original date and meal`() {
         editor.open(day, "snack")
-        tap("Scan barcode")
+        tap("Scan")
         host.recreate()
         Host.scans.single().complete("00123457")
         shadowOf(Looper.getMainLooper()).idle()
@@ -486,7 +639,8 @@ class MealEditorUiTest {
 
     @Test fun `copy from another date is available even when yesterday is empty`() {
         editor.open("2026-11-04", "breakfast")
-        tap("Copy meal")
+        tap("Copy breakfast")
+        assertTrue(picker == null)
         val form = dialog
         tap("From Tue, 3 Nov 2026 · Breakfast")
         val calendar = dialog as android.app.DatePickerDialog
@@ -574,7 +728,10 @@ class MealEditorUiTest {
 
     @Test fun `manual food rejects oversized labels without submitting to offline queue`() {
         editor.open(day, "lunch")
+        field("Food or barcode").setText("Oat flakes")
         tap("New food")
+        assertTrue(picker == null)
+        assertEquals("Oat flakes", field("Food name").text.toString())
         field("Food name").setText("o".repeat(256))
         field("Serving size").setText("40 g")
         for (label in listOf("Energy (kcal)", "Protein (g)", "Carbs (g)", "Fat (g)")) field(label).setText("1")

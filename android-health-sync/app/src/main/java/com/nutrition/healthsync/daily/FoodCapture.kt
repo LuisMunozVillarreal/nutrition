@@ -1,22 +1,20 @@
 package com.nutrition.healthsync.daily
 
+import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts.GetMultipleContents
-import androidx.activity.result.contract.ActivityResultContracts.TakePicture
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.nutrition.healthsync.R
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -25,36 +23,19 @@ import kotlinx.coroutines.launch
 internal fun scannedCode(format: Int, raw: String?): String? =
     if (format == Barcode.FORMAT_UPC_E) raw?.let(::expandUpce) else raw
 
-// The Play Services task can outlive its launching activity. Only retain the result sink.
-private fun scanBarcode(activity: AppCompatActivity): Deferred<String?> {
-    val code = CompletableDeferred<String?>()
-    val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(
-        Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E,
-    ).enableAutoZoom().build()
-    try {
-        GmsBarcodeScanning.getClient(activity, options).startScan().addOnCompleteListener { result ->
-            when {
-                result.isCanceled -> code.cancel()
-                result.isSuccessful -> code.complete(scannedCode(result.result.format, result.result.rawValue))
-                else -> code.complete(null)
-            }
-        }
-    } catch (_: RuntimeException) {
-        code.complete(null)
-    }
-    return code
-}
+private fun Intent?.photos() = this?.getStringArrayListExtra("photos").orEmpty()
+    .map(Uri::parse).filter { it.scheme == "content" }.distinct().take(6)
 
 internal class CaptureSession {
     val key = UUID.randomUUID().toString()
     val photos = mutableListOf<LabelPhoto>()
     val unread = ArrayDeque<Uri>()
-    var cameraFile: File? = null
+    val temporary = mutableSetOf<File>()
     var detail: Int? = null
 
     fun clear() {
-        cameraFile?.delete()
-        cameraFile = null
+        temporary.forEach { it.delete() }
+        temporary.clear()
         photos.clear()
         unread.clear()
     }
@@ -62,13 +43,13 @@ internal class CaptureSession {
 
 internal class FoodCapture(
     private val activity: AppCompatActivity,
-    val scanner: () -> Deferred<String?> = { scanBarcode(activity) },
+    val scanner: (() -> Deferred<String?>)? = null,
     private val read: suspend (Uri) -> LabelPhoto = { readPhoto(activity, it) },
 ) {
     private var review: CaptureReview? = null
     private var session: CaptureSession? = null
     private var reading: Job? = null
-    private var camera: ActivityResultLauncher<Uri>? = null
+    private var camera: ActivityResultLauncher<Intent>? = null
     private var chooser: ActivityResultLauncher<String>? = null
 
     init {
@@ -79,10 +60,37 @@ internal class FoodCapture(
         })
     }
 
+    // Re-register the same key after rotation, without launching a second camera.
+    suspend fun awaitScan(request: BarcodeScan): String? {
+        val sink = request.native ?: return request.result.await()
+        val launcher = activity.activityResultRegistry.register("food-${request.key}", StartActivityForResult()) { reply ->
+            if (reply.resultCode != Activity.RESULT_OK) sink.cancel()
+            else {
+                request.photos = reply.data.photos()
+                sink.complete(reply.data?.getStringExtra("barcode"))
+            }
+        }
+        return try {
+            if (!request.launched) {
+                request.launched = true
+                try {
+                    launcher.launch(Intent(activity, ScanFoodActivity::class.java))
+                } catch (_: RuntimeException) {
+                    sink.complete(null)
+                }
+            }
+            sink.await()
+        } finally {
+            launcher.unregister()
+        }
+    }
+
     fun labels(
         barcode: String,
         pending: CaptureSession = CaptureSession(),
         onClose: () -> Unit = {},
+        foods: List<Food> = emptyList(),
+        onMatch: (Food) -> Unit = {},
         onDraft: (LabelDraft) -> Unit,
     ) {
         if (review != null) return
@@ -92,18 +100,14 @@ internal class FoodCapture(
                 cancel()
                 onClose()
             }
-        }, onDraft)
+        }, foods, onMatch, onDraft)
         // A new review must not consume a result for an abandoned form or another account.
         val registry = activity.activityResultRegistry
-        camera = registry.register("label-camera-${pending.key}", TakePicture()) { taken ->
-            val file = pending.cameraFile ?: return@register
-            if (taken) addPhotos(listOf(photoUri(file))) else {
-                file.delete()
-                pending.cameraFile = null
-            }
+        camera = registry.register("label-camera-${pending.key}", StartActivityForResult()) { reply ->
+            if (reply.resultCode == Activity.RESULT_OK) addPhotos(reply.data.photos())
         }
         chooser = registry.register("label-picker-${pending.key}", GetMultipleContents()) { selected ->
-            addPhotos(selected.filter { it.scheme == "content" }.distinct())
+            addPhotos(selected.filter { it.scheme == "content" && it.authority != "${activity.packageName}.capture" }.distinct())
         }
         if (pending.unread.isNotEmpty() && reading == null) readPending(pending)
     }
@@ -123,21 +127,10 @@ internal class FoodCapture(
         review = null
     }
 
-    private fun photoUri(file: File) = FileProvider.getUriForFile(activity, "${activity.packageName}.capture", file)
-
     private fun takePhoto() {
-        val pending = session ?: return
         try {
-            val dir = File(activity.cacheDir, "label_photos").apply { mkdirs() }
-            // A killed process may not receive its camera result.
-            val yesterday = System.currentTimeMillis() - 86_400_000L
-            dir.listFiles()?.filter { it.lastModified() < yesterday }?.forEach { it.delete() }
-            val file = File.createTempFile("label-", ".jpg", dir)
-            pending.cameraFile = file
-            checkNotNull(camera).launch(photoUri(file))
-        } catch (_: Exception) {
-            pending.cameraFile?.delete()
-            pending.cameraFile = null
+            checkNotNull(camera).launch(Intent(activity, ScanFoodActivity::class.java).putExtra("photoOnly", true))
+        } catch (_: RuntimeException) {
             dailyMessage(activity, activity.getString(R.string.capture_camera_error))
             choosePhotos()
         }
@@ -160,6 +153,13 @@ internal class FoodCapture(
 
     private fun readPending(pending: CaptureSession) {
         val target = review ?: return
+        for (uri in pending.unread) {
+            if (uri.authority == "${activity.packageName}.capture" && uri.pathSegments.size == 2 &&
+                uri.pathSegments.first() == "label_photos") {
+                val name = uri.pathSegments.last()
+                if (name.endsWith(".jpg") && '/' !in name) pending.temporary.add(File(activity.cacheDir, "label_photos/$name"))
+            }
+        }
         target.busy(true)
         reading = activity.lifecycleScope.launch {
             // Consume only completed reads, so a replacement activity can resume the remainder.
@@ -176,8 +176,8 @@ internal class FoodCapture(
                 }
                 pending.unread.removeFirst()
             }
-            pending.cameraFile?.delete()
-            pending.cameraFile = null
+            pending.temporary.forEach { it.delete() }
+            pending.temporary.clear()
             target.busy(false)
         }
     }

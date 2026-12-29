@@ -7,14 +7,11 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
-import android.provider.MediaStore
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import com.nutrition.healthsync.R
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -73,27 +70,21 @@ class FoodCaptureTest {
     }
 
     @Test
-    fun `camera writes full size to the flavor provider and cancellation clears the file`() {
+    fun `additional photos use the same camera without scanning and can be cancelled`() {
         val controller = Robolectric.buildActivity(Host::class.java).create()
         val host = controller.get()
         val capture = FoodCapture(host)
         controller.start().resume().visible()
         capture.labels("") { error("Cancelled capture should not emit a draft") }
         val dialog = ShadowDialog.getLatestDialog() as AlertDialog
-        // Robolectric gives each test a new cache directory but reuses FileProvider's static paths.
-        val authority = "${host.packageName}.capture"
-        val info = host.packageManager.resolveContentProvider(authority, android.content.pm.PackageManager.GET_META_DATA)
-        FileProvider().attachInfo(host, checkNotNull(info))
         dialog.findViewById<TextView>(R.id.capture_take)!!.performClick()
         val request = shadowOf(host).nextStartedActivityForResult
-        assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, request.intent.action)
-        val output = request.intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT, Uri::class.java)!!
-        assertEquals("${host.packageName}.capture", output.authority)
-        val cache = File(host.cacheDir, "label_photos")
-        assertTrue(cache.listFiles()!!.single().isFile)
+        assertEquals(ScanFoodActivity::class.java.name, request.intent.component!!.className)
+        assertTrue(request.intent.getBooleanExtra("photoOnly", false))
         shadowOf(host).receiveResult(request.intent, Activity.RESULT_CANCELED, Intent())
         shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(cache.listFiles()!!.isEmpty())
+        assertTrue(dialog.isShowing)
+        assertFalse(dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
         dialog.cancel()
         controller.pause().stop().destroy()
     }

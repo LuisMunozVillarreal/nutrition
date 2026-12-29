@@ -4,6 +4,8 @@ La aplicación abre **Today**. En la barra inferior, pulsa **Log weight** para r
 
 El primer acceso requiere conexión. El diario conserva los datos descargados para usarlos sin red. Revisa los cambios pendientes antes de desconectar la cuenta, ya que al desconectarla se elimina la copia local. El widget muestra los totales guardados y permite registrar alimentos o escanear un código. La lectura de etiquetas se realiza en el dispositivo. Comprueba la ración y los nutrientes antes de guardar.
 
+En **Log meal**, busca un alimento, copia la comida de ayer o pulsa **Scan**. Con permiso de cámara, la app detecta los códigos de barras automáticamente. Para leer el envase o la tabla nutricional, pulsa el disparador o selecciona una foto de la galería. Puedes añadir varias fotos del mismo producto. Las fotos no se envían al servidor. La app compara el texto con los alimentos descargados y ofrece coincidencias para que elijas. Si no hay ninguna, revisa los datos antes de crear el alimento. También puedes escribir el código sin dar acceso a la cámara.
+
 ## Health Connect
 
 Aplicación Android para leer desde Health Connect totales diarios reales de pasos y sesiones de ejercicio originadas por Garmin Connect, y enviarlos a un servidor configurado por el usuario. No genera ni incluye datos de ejemplo en tiempo de ejecución.

@@ -1,7 +1,11 @@
 <resources>
     <string name="meal_editor_add">Log food</string>
-    <string name="meal_editor_search">Search foods or enter a barcode</string>
-    <string name="meal_editor_scan">Scan barcode</string>
+    <string name="meal_editor_search">Food or barcode</string>
+    <string name="meal_editor_scan">Scan</string>
+    <string name="log_food_clear">Clear search</string>
+    <string name="log_food_context">%1$s · %2$s</string>
+    <string name="log_food_done">Done</string>
+    <string name="log_food_portions">Review portions</string>
     <string name="meal_editor_check">Look up barcode</string>
     <string name="meal_editor_bad_code">Check the barcode digits or scan again.</string>
     <string name="meal_editor_optional">Optional</string>
