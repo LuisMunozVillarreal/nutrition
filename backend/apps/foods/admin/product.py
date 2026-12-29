@@ -16,6 +16,10 @@ from ..models import FoodProduct
 from .base import TagsAdminMixin
 from .serving import ServingInline
 
+GEMINI_PARSE_ERROR = (
+    "Could not read nutrition facts from Gemini. Please try again."
+)
+
 
 class FoodProductForm(forms.ModelForm):
     """FoodProduct Form class."""
@@ -113,7 +117,7 @@ class FoodProductForm(forms.ModelForm):
             Dict[str, str | Decimal]: cleaned data.
 
         Raises:
-            ValidationError: if scraping is requested but URL isn't provided.
+            ValidationError: If the URL is missing or nutrition lookup fails.
         """
         if self.cleaned_data.get("scrape_info_from_url"):
             url = self.cleaned_data.get("url")
@@ -124,8 +128,10 @@ class FoodProductForm(forms.ModelForm):
 
             try:
                 data = get_product_nutritional_info_from_url(url)
+            except SyntaxError as exc:
+                raise forms.ValidationError(GEMINI_PARSE_ERROR) from exc
             except ValueError as exc:
-                raise forms.ValidationError(str(exc))
+                raise forms.ValidationError(str(exc)) from exc
 
             del self.errors["name"]
 
@@ -158,7 +164,10 @@ class FoodProductForm(forms.ModelForm):
             )
             self._clean_nutrition_facts(data)
         elif self.cleaned_data.get("get_info_with_gemini"):
-            data = get_food_nutrition_facts(self.cleaned_data["name"])
+            try:
+                data = get_food_nutrition_facts(self.cleaned_data["name"])
+            except (SyntaxError, ValueError) as exc:
+                raise forms.ValidationError(GEMINI_PARSE_ERROR) from exc
             self._clean_nutrition_facts(data)
 
         return self.cleaned_data
